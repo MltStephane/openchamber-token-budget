@@ -1,0 +1,57 @@
+{
+  "name": "openchamber-token-budget",
+  "version": "1.6.0",
+  "private": true,
+  "type": "module",
+  "description": "Estimates how many tokens fit in a Claude 5-hour and 7-day window, from the quota percent and the tokens OpenCode records.",
+  "scripts": {
+    "build": "bun run build:status && bun run build:service",
+    "build:status": "openchamber-guest-bundle status/main.ts status/main.js",
+    "build:service": "openchamber-guest-bundle --node service/main.ts service/main.js",
+    "check": "openchamber-guest-check",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "openchamber": {
+    "apiVersion": 1,
+    "engines": {
+      "openchamber": ">=2.8.2"
+    },
+    "id": "token-budget",
+    "name": "Claude token budget",
+    "icon": "scales-3",
+    "contributes": {
+      "service": {
+        "entry": "service/main.js",
+        "runtime": "host",
+        "provides": [
+          "opencode"
+        ],
+        "schedule": [
+          {
+            "id": "sample",
+            "cron": "*/3 * * * *"
+          }
+        ]
+      },
+      "sessionEvents": {
+        "events": [
+          "turn-finished",
+          "turn-failed"
+        ]
+      },
+      "statusSection": {
+        "entry": "status/index.html",
+        "title": "Claude token budget",
+        "height": 320
+      }
+    }
+  },
+  "dependencies": {
+    "@openchamber/sdk": "2.8.2-canary.20261127.33"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^5.9.3"
+  }
+}
