@@ -555,6 +555,37 @@ var paceOf = (key, start, resetAt, now, percent, readings, spent, budget, tracke
   return { percentPerHour, projectedAtReset: Math.min(100, projected), exhaustAt, lookback: span, basis };
 };
 
+// service/history.ts
+var HISTORY_MAX = 12;
+var buildHistory = (key, samples, usages, trackedSince, now) => {
+  const ordered = [...usages].sort((a, b) => a.at - b.at);
+  const cycles = buildCycles(key, samples, usages, trackedSince);
+  return groupByWindow(key, samples, trackedSince).slice(-HISTORY_MAX).map((readings) => {
+    const last = readings.at(-1).windows[key];
+    const resetAt = last.resetAt;
+    const start = resetAt - WINDOW_MS[key];
+    const end = Math.min(resetAt, now);
+    let used = 0;
+    for (const u of ordered) {
+      if (u.at <= start)
+        continue;
+      if (u.at > end)
+        break;
+      used += rawTokens(u);
+    }
+    const cycle = cycles.find((c) => c.resetAt === resetAt && c.raw > 0);
+    return {
+      start,
+      resetAt,
+      current: resetAt > now,
+      used,
+      partial: trackedSince > start,
+      percent: last.percent,
+      estimated: cycle ? cycle.raw / cycle.delta * 100 : null
+    };
+  });
+};
+
 // service/main.ts
 var token = process.env.OPENCHAMBER_SERVICE_TOKEN;
 var opencodeUrl = process.env.OPENCHAMBER_OPENCODE_URL;
@@ -768,7 +799,11 @@ var statusView = () => {
   const windows = {};
   for (const key of WINDOW_KEYS) {
     const e = estimate(key, cycles[key], recipe);
-    windows[key] = { estimate: e, timeline: buildTimeline(key, state.samples, usages, state.trackedSince, e.budget, now) };
+    windows[key] = {
+      estimate: e,
+      timeline: buildTimeline(key, state.samples, usages, state.trackedSince, e.budget, now),
+      history: buildHistory(key, state.samples, usages, state.trackedSince, now)
+    };
   }
   return {
     windows,

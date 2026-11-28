@@ -33,11 +33,11 @@ Every manual reading counts against Anthropic's rate limit on the usage endpoint
 2. **Credentials.** The Claude access token is read from `~/.claude/.credentials.json` (or `$CLAUDE_CONFIG_DIR`), never refreshed, never written, never logged, sent only to `https://api.anthropic.com/api/oauth/usage`, never returned to the page.
 3. **Conversation content is not kept.** From OpenCode messages, keep only token counts, model, provider and completion time.
 4. **Quiet.** Respect Anthropic's 429: back off 5 min, doubling per refusal in a row, capped at 1 h. Never read the quota faster than `ACTIVE_SAMPLE_GAP_MS`. The page reloads at most once a minute, only while the section is open.
-5. **Pure modules.** `service/learn.ts`, `service/estimate.ts` and `service/timeline.ts` do no I/O and are tested with simulated windows whose true costs are known. A change to the method comes with a test that recovers a known truth.
+5. **Pure modules.** `service/learn.ts`, `service/estimate.ts`, `service/timeline.ts` and `service/history.ts` do no I/O and are tested with simulated windows whose true costs are known. A change to the method comes with a test that recovers a known truth.
 6. **Honest numbers.** Every budget shows its margin; with fewer than `MIN_SPREAD_WINDOWS` windows it is a first estimate, without one. Never show a figure the data does not support.
 7. **Errors are codes.** The service returns `ServiceError` codes; the page words them. Never a 500 for an expected failure.
 8. **Text.** All visible text goes through `t()` (`status/i18n.ts`); every key exists in English and French with the same placeholders (tested). No em dash. Numbers and units joined by no-break spaces.
-9. **Design.** The section matches OpenChamber's own Work Status rows: 28px lines of 13px text, muted labels, tabular values on the right, 6px dots, `--oc-*` variables only. Series colours: used `--oc-info`, left `--oc-success`, quota `--oc-primary` (in OpenChamber's themes the accent and warning are both orange).
+9. **Design.** The section matches OpenChamber's own Work Status rows: 28px lines of 13px text, muted labels, tabular values on the right, 6px dots, `--oc-*` variables only. Colours carry meaning only on the quota: `--oc-success` below 70 %, `--oc-warning` from 70 %, `--oc-error` from 90 %. Tokens used are `--oc-fg`, tokens left and the estimated total `--oc-muted`. Never the accent `--oc-primary` for a series: in OpenChamber's themes it is the same orange as warning. Every series also has its own shape (solid line or bar, dashed quota, outlined estimate), so nothing rests on colour alone.
 10. **Screenshots.** README screenshots use synthetic data only, never a real account.
 
 ## Git

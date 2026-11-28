@@ -4,7 +4,7 @@
 
 An **OpenChamber** extension (id `token-budget`) that estimates how many tokens a Claude subscription's 5-hour and 7-day windows hold, by matching the quota percent Anthropic reports against the tokens OpenCode recorded, and shows what is left before the next reset.
 
-- Surface: one Work Status section (tabs 5h / 7d, used / left / quota lines, a reset-to-reset chart, pace, calculation details).
+- Surface: one Work Status section (tabs 5h / 7d / History: used / left / quota lines, a reset-to-reset chart, pace, the last 12 windows as grouped bars, calculation details).
 - Data: Anthropic's OAuth usage endpoint (whole percents only) read with the Claude Code login; token counts from OpenCode through the extension's read-only access.
 - Repository: `git@github.com:MltStephane/openchamber-token-budget.git`, branch `main` (to create). Installs from its URL or a local path. CI (`.github/workflows/check.yml`) runs the tests, the typecheck, a built-files check and `openchamber-guest-check`.
 - Nothing private goes in the repository: screenshots use synthetic data.

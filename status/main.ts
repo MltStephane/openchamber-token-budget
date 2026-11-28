@@ -2,18 +2,32 @@ import { connectHost } from '@openchamber/sdk';
 import { applyHostReady, mountBanner, mountEmpty, mountTabs } from '@openchamber/sdk/ui';
 import type { ServiceError, StatusView } from '../service/main.ts';
 import type { Timeline, TimelinePoint } from '../service/timeline.ts';
+import type { HistoryWindow } from '../service/history.ts';
 import {
   formatClock, formatCount, formatDay, formatDuration, formatFactor, formatPercent, formatTokens, formatWhen,
   setLocale, t, type Locale, type MessageKey,
 } from './i18n.ts';
 
 type WindowKey = '5h' | '7d';
+type Tab = WindowKey | 'history';
 
 const REFRESH_MS = 60_000;
 const CHART_HEIGHT = 120;
 const SVG_NS = 'http://www.w3.org/2000/svg';
-// Used in the theme's info blue, left in success green, the quota in the app's accent: in OpenChamber's own themes the accent and warning are both orange.
-const COLORS = { tokens: 'var(--oc-info)', left: 'var(--oc-success)', percent: 'var(--oc-primary)' };
+/*
+ * Only the quota carries a colour, and the colour means its level. Tokens used are the strong neutral,
+ * what is left and the estimated total the muted one. The app's accent is not used: in OpenChamber's
+ * own themes it is the same orange as warning, and would read as "nearly out".
+ * Each series also has its own shape (solid, dashed, outline), so nothing rests on colour alone.
+ */
+const COLORS = { tokens: 'var(--oc-fg)', left: 'var(--oc-muted)', estimated: 'var(--oc-muted)' };
+/** Quota levels: comfortable below, tight from QUOTA_WARNING, nearly out from QUOTA_CRITICAL. */
+const QUOTA_WARNING = 70;
+const QUOTA_CRITICAL = 90;
+type QuotaLevel = 'ok' | 'warning' | 'critical';
+const quotaLevel = (percent: number): QuotaLevel => (percent >= QUOTA_CRITICAL ? 'critical' : percent >= QUOTA_WARNING ? 'warning' : 'ok');
+const LEVEL_COLORS: Record<QuotaLevel, string> = { ok: 'var(--oc-success)', warning: 'var(--oc-warning)', critical: 'var(--oc-error)' };
+const quotaColor = (percent: number) => LEVEL_COLORS[quotaLevel(percent)];
 
 const host = connectHost();
 const root = document.querySelector<HTMLElement>('#root')!;
@@ -21,7 +35,9 @@ const root = document.querySelector<HTMLElement>('#root')!;
 let view: StatusView | null = null;
 /** Why the last load failed, as a message key with its parameters. */
 let failure: { key: MessageKey; status?: number } | null = null;
-let active: WindowKey = '5h';
+let active: Tab = '5h';
+/** The window kind the History tab shows. */
+let historyKey: WindowKey = '5h';
 let locale: Locale | null = null;
 
 // ---- Helpers ----
@@ -47,7 +63,9 @@ const bannerSlot = el('div', 'banner');
 const head = el('div', 'head');
 const tabsSlot = el('div');
 const resetText = el('span', 'reset');
-head.append(tabsSlot, resetText);
+/** The History tab's 5h / 7d picker, on the tabs' line. */
+const pickerSlot = el('div');
+head.append(tabsSlot, resetText, pickerSlot);
 const kpis = el('div');
 const chartSlot = el('div', 'chart');
 const pace = el('p', 'note');
@@ -65,10 +83,10 @@ let tabs: ReturnType<typeof mountTabs> | null = null;
 const mountWindowTabs = () => {
   tabs?.dispose();
   tabs = mountTabs(tabsSlot, {
-    items: [{ id: '5h', label: t('tab.5h') }, { id: '7d', label: t('tab.7d') }],
+    items: [{ id: '5h', label: t('tab.5h') }, { id: '7d', label: t('tab.7d') }, { id: 'history', label: t('tab.history') }],
     activeId: active,
     onChange: (next) => {
-      active = next as WindowKey;
+      active = next as Tab;
       tabs?.update({ activeId: active });
       draw();
     },
@@ -97,7 +115,7 @@ const draw = () => {
   const chartHadFocus = chartSlot.contains(document.activeElement);
   for (const m of mounted) m.dispose();
   mounted = [];
-  for (const node of [bannerSlot, kpis, chartSlot]) node.replaceChildren();
+  for (const node of [bannerSlot, kpis, chartSlot, pickerSlot]) node.replaceChildren();
   for (const node of [pace, notes, resetText]) node.textContent = '';
   summaryText.textContent = t('details.summary');
   scope.textContent = t('details.scope');
@@ -110,7 +128,13 @@ const draw = () => {
   if (view.error) mounted.push(mountBanner(bannerSlot, { tone: 'warning', title: errorText(view.error) }));
   else if (failure) mounted.push(mountBanner(bannerSlot, { tone: 'warning', title: t('load.stale'), body: failureText() }));
 
-  const { estimate, timeline } = view.windows[active];
+  const tab = active;
+  if (tab === 'history') {
+    drawHistory(view);
+    drawFacts();
+    return;
+  }
+  const { estimate, timeline } = view.windows[tab];
   if (!timeline) {
     mounted.push(mountEmpty(chartSlot, { title: t('empty.title'), body: t('empty.body') }));
     drawFacts();
@@ -130,7 +154,7 @@ const draw = () => {
           ? t('kpi.left.subProvisional', { budget: formatTokens(estimate.budget!) })
           : t('kpi.left.sub', { budget: formatTokens(estimate.budget!), error: errorPercent(estimate.uncertainty) }), COLORS.left),
     line(t('kpi.quota'), formatPercent(last.percent),
-      timeline.pace ? t('kpi.quota.sub', { percent: formatPercent(timeline.pace.projectedAtReset) }) : '', COLORS.percent),
+      timeline.pace ? t('kpi.quota.sub', { percent: formatPercent(timeline.pace.projectedAtReset) }) : '', quotaColor(last.percent)),
   );
 
   drawChart(timeline);
@@ -251,17 +275,30 @@ const drawChart = (timeline: Timeline) => {
   if (timeline.pace && timeline.pace.percentPerHour > 0.05) {
     const lastPercent = points.at(-1)!.percent;
     const end = timeline.pace.exhaustAt ?? timeline.resetAt;
-    chart.append(svg('line', { x1: nowX, y1: yPercent(lastPercent), x2: x(end), y2: yPercent(timeline.pace.exhaustAt ? 100 : timeline.pace.projectedAtReset), stroke: COLORS.percent, 'stroke-width': 1, 'stroke-dasharray': '1 3', opacity: 0.9 }));
+    chart.append(svg('line', { x1: nowX, y1: yPercent(lastPercent), x2: x(end), y2: yPercent(timeline.pace.exhaustAt ? 100 : timeline.pace.projectedAtReset), stroke: quotaColor(timeline.pace.exhaustAt ? 100 : timeline.pace.projectedAtReset), 'stroke-width': 1, 'stroke-dasharray': '1 3', opacity: 0.9 }));
   }
 
   const tokenLine: [number, number][] = points.map((p) => [x(p.at), yTokens(p.tokens)]);
-  chart.append(svg('path', { d: `${path(tokenLine)}V${pad.top + plotH}H${x(points[0]!.at)}Z`, fill: COLORS.tokens, opacity: 0.08 }));
+  chart.append(svg('path', { d: `${path(tokenLine)}V${pad.top + plotH}H${x(points[0]!.at)}Z`, fill: COLORS.tokens, opacity: 0.06 }));
   chart.append(svg('path', { d: path(tokenLine), fill: 'none', stroke: COLORS.tokens, 'stroke-width': 1.5, 'stroke-linejoin': 'round' }));
   if (timeline.budget !== null) {
     chart.append(svg('path', { d: path(points.map((p) => [x(p.at), yTokens(p.available ?? 0)]), true), fill: 'none', stroke: COLORS.left, 'stroke-width': 1.5 }));
   }
   // The gauge moves in whole points: steps.
-  chart.append(svg('path', { d: path(points.map((p) => [x(p.at), yPercent(p.percent)]), true), fill: 'none', stroke: COLORS.percent, 'stroke-width': 1.5, 'stroke-dasharray': '4 3' }));
+  // One dashed run per quota level, so the line turns orange then red as it climbs.
+  let run = `M${x(points[0]!.at).toFixed(1)},${yPercent(points[0]!.percent).toFixed(1)}`;
+  let runLevel = quotaLevel(points[0]!.percent);
+  const endRun = () => chart.append(svg('path', { d: run, fill: 'none', stroke: LEVEL_COLORS[runLevel], 'stroke-width': 1.5, 'stroke-dasharray': '4 3' }));
+  for (let i = 1; i < points.length; i += 1) {
+    const px = x(points[i]!.at).toFixed(1);
+    const level = quotaLevel(points[i]!.percent);
+    if (level === runLevel) { run += `H${px}V${yPercent(points[i]!.percent).toFixed(1)}`; continue; }
+    run += `H${px}`;
+    endRun();
+    run = `M${px},${yPercent(points[i - 1]!.percent).toFixed(1)}V${yPercent(points[i]!.percent).toFixed(1)}`;
+    runLevel = level;
+  }
+  endRun();
 
   const cursor = svg('line', { y1: pad.top, y2: pad.top + plotH, stroke: 'var(--oc-fg)', opacity: 0.3, visibility: 'hidden' });
   chart.append(cursor);
@@ -279,7 +316,7 @@ const drawChart = (timeline: Timeline) => {
     cursor.setAttribute('visibility', 'visible');
     tip.replaceChildren(el('b', '', formatWhen(point.at, timeline.now)), tipRow(t('tip.used', { value: formatTokens(point.tokens) }), COLORS.tokens));
     if (point.available !== null) tip.append(tipRow(t('tip.left', { value: formatTokens(point.available) }), COLORS.left));
-    tip.append(tipRow(t('tip.quota', { value: formatPercent(point.percent) }), COLORS.percent));
+    tip.append(tipRow(t('tip.quota', { value: formatPercent(point.percent) }), quotaColor(point.percent)));
     tip.style.display = 'block';
     const left = (px / width) * box.width;
     const tipWidth = tip.offsetWidth;
@@ -312,11 +349,16 @@ const drawChart = (timeline: Timeline) => {
   });
 };
 
-const tipRow = (text: string, color: string) => {
+/** A legend dot; `outline` for a series drawn as an outline. */
+const dot = (color: string, outline = false) => {
+  const node = el('i', outline ? 'dot outline' : 'dot');
+  node.style.setProperty('--dot', color);
+  return node;
+};
+
+const tipRow = (text: string, color: string, outline = false) => {
   const row = el('div', 'row');
-  const dot = el('i', 'dot');
-  dot.style.setProperty('--dot', color);
-  row.append(dot, text);
+  row.append(dot(color, outline), text);
   return row;
 };
 
@@ -345,6 +387,135 @@ const describe = (timeline: Timeline) => {
   const last = timeline.points.at(-1)!;
   const params = { window: t(`window.${timeline.key}`), used: formatTokens(last.tokens), percent: formatPercent(last.percent) };
   return last.available === null ? t('chart.label', params) : t('chart.labelLeft', { ...params, left: formatTokens(last.available) });
+};
+
+// ---- History ----
+
+const drawHistory = (current: StatusView) => {
+  mounted.push(mountTabs(pickerSlot, {
+    items: [{ id: '5h', label: t('tab.5h') }, { id: '7d', label: t('tab.7d') }],
+    activeId: historyKey,
+    onChange: (next) => { historyKey = next as WindowKey; draw(); },
+  }));
+  const windows = current.windows[historyKey].history;
+  if (windows.length === 0) {
+    mounted.push(mountEmpty(chartSlot, { title: t('history.empty.title'), body: t('history.empty.body') }));
+    return;
+  }
+  const legend = el('div', 'legend');
+  const item = (label: string, ...dots: HTMLElement[]) => {
+    const span = el('span');
+    span.append(...dots, label);
+    legend.append(span);
+  };
+  item(t('history.used'), dot(COLORS.tokens));
+  // The quota's three levels side by side: the legend says the colour is the level.
+  const levels = el('span', 'levels');
+  levels.append(dot(LEVEL_COLORS.ok), dot(LEVEL_COLORS.warning), dot(LEVEL_COLORS.critical));
+  item(t('history.quota'), levels);
+  item(t('history.estimated'), dot(COLORS.estimated, true));
+  kpis.append(legend);
+  drawHistoryChart(windows, historyKey);
+  notes.textContent = t('history.note');
+};
+
+/** Three bars per window: tokens used and estimated total on the left scale, the last quota reading on the right one. */
+const drawHistoryChart = (windows: HistoryWindow[], key: WindowKey) => {
+  const width = Math.max(240, chartSlot.clientWidth || root.clientWidth - 16);
+  const height = CHART_HEIGHT + 10;
+  const pad = { left: 36, right: 30, top: 6, bottom: 18 };
+  const plotW = width - pad.left - pad.right;
+  const plotH = height - pad.top - pad.bottom;
+  // At least 6 slots, so a short history keeps narrow bars instead of three wide blocks.
+  const slots = Math.max(windows.length, 6);
+  const slot = plotW / slots;
+  const bar = Math.min(10, (slot - 6) / 3);
+  const tokenMax = niceMax(Math.max(1, ...windows.flatMap((w) => [w.used, w.estimated ?? 0])));
+  const yTokens = (v: number) => pad.top + plotH - (v / tokenMax) * plotH;
+  const yPercent = (v: number) => pad.top + plotH - (Math.min(100, v) / 100) * plotH;
+  const groupX = (i: number) => pad.left + i * slot + (slot - 3 * bar) / 2;
+  const now = Date.now();
+
+  const chart = svg('svg', { viewBox: `0 0 ${width} ${height}`, height, role: 'img', 'aria-label': t('history.label', { count: windows.length }) });
+  for (let i = 0; i <= 4; i += 1) {
+    const y = pad.top + (plotH * i) / 4;
+    chart.append(svg('line', { x1: pad.left, x2: pad.left + plotW, y1: y, y2: y, stroke: 'var(--oc-border)', opacity: i === 4 ? 1 : 0.5, ...(i === 4 ? {} : { 'stroke-dasharray': '2 3' }) }));
+    if (i % 2 === 0) {
+      const left = svg('text', { x: pad.left - 6, y: y + 3.5, 'text-anchor': 'end' });
+      left.textContent = formatTokens(tokenMax * (1 - i / 4));
+      const right = svg('text', { x: pad.left + plotW + 6, y: y + 3.5 });
+      right.textContent = formatPercent(100 - i * 25);
+      chart.append(left, right);
+    }
+  }
+
+  const highlight = svg('rect', { y: pad.top, height: plotH, width: slot, rx: 3, fill: 'var(--oc-hover)', visibility: 'hidden' });
+  chart.append(highlight);
+  const rect = (x: number, y: number, color: string, faded: boolean, outline = false) => svg('rect', {
+    // An outline is drawn inside its box: inset by half the stroke.
+    x: outline ? x + 0.5 : x, y: outline ? y + 0.5 : y,
+    width: Math.max(1, bar - (outline ? 2 : 1)), height: Math.max(0, pad.top + plotH - y - (outline ? 0.5 : 0)), rx: 1.5,
+    fill: outline ? 'none' : color, stroke: outline ? color : 'none', 'stroke-width': outline ? 1 : 0, opacity: faded ? 0.5 : 1,
+  });
+  windows.forEach((w, i) => {
+    const x = groupX(i);
+    chart.append(rect(x, yTokens(w.used), COLORS.tokens, w.current));
+    chart.append(rect(x + bar, yPercent(w.percent), quotaColor(w.percent), w.current));
+    if (w.estimated !== null) chart.append(rect(x + 2 * bar, yTokens(w.estimated), COLORS.estimated, w.current, true));
+  });
+  // The first and last windows only: more labels collide in a narrow section, and the tooltip has every date.
+  const axisLabel = (at: number) => (key === '5h' ? formatWhen(at, now) : formatDay(at));
+  const first = svg('text', { x: pad.left, y: height - 4, 'text-anchor': 'start' });
+  first.textContent = axisLabel(windows[0]!.start);
+  chart.append(first);
+  const lastX = Math.min(pad.left + plotW, groupX(windows.length - 1) + 3 * bar);
+  // Room for both labels, or the last one would sit on the first.
+  if (windows.length > 1 && lastX - pad.left > 140) {
+    const last = svg('text', { x: lastX, y: height - 4, 'text-anchor': 'end' });
+    last.textContent = axisLabel(windows.at(-1)!.start);
+    chart.append(last);
+  }
+  chartSlot.append(chart);
+
+  const tip = el('div', 'tip');
+  chartSlot.append(tip);
+  let focused = -1;
+  const hide = () => { tip.style.display = 'none'; highlight.setAttribute('visibility', 'hidden'); };
+  const show = (index: number) => {
+    const w = windows[index]!;
+    focused = index;
+    highlight.setAttribute('x', String(pad.left + index * slot));
+    highlight.setAttribute('visibility', 'visible');
+    const range = t('history.tip.range', { from: formatWhen(w.start, now), to: formatWhen(w.resetAt, now) });
+    tip.replaceChildren(el('b', '', w.current ? `${range} · ${t('history.tip.running')}` : range));
+    tip.append(tipRow(t(w.partial ? 'history.tip.usedPartial' : 'history.tip.used', { value: formatTokens(w.used) }), COLORS.tokens));
+    tip.append(tipRow(t('history.tip.quota', { value: formatPercent(w.percent) }), quotaColor(w.percent)));
+    tip.append(tipRow(w.estimated === null ? t('history.tip.unmeasured') : t('history.tip.estimated', { value: formatTokens(w.estimated) }), COLORS.estimated, true));
+    tip.style.display = 'block';
+    const box = chart.getBoundingClientRect();
+    const left = ((pad.left + (index + 1) * slot) / width) * box.width;
+    const tipWidth = tip.offsetWidth;
+    const wanted = left + 6 + tipWidth > box.width ? ((pad.left + index * slot) / width) * box.width - tipWidth - 6 : left + 6;
+    tip.style.left = `${Math.min(Math.max(0, wanted), Math.max(0, box.width - tipWidth))}px`;
+  };
+  const indexAt = (clientX: number) => {
+    const box = chart.getBoundingClientRect();
+    const index = Math.floor((((clientX - box.left) * (width / box.width)) - pad.left) / slot);
+    return index >= 0 && index < windows.length ? index : -1;
+  };
+  chart.addEventListener('pointermove', (event) => { const i = indexAt(event.clientX); if (i < 0) hide(); else show(i); });
+  chart.addEventListener('pointerdown', (event) => { const i = indexAt(event.clientX); if (i >= 0) show(i); });
+  chart.addEventListener('pointerleave', () => { if (document.activeElement !== chart) hide(); });
+  chart.setAttribute('tabindex', '0');
+  chart.addEventListener('focus', () => show(focused < 0 ? windows.length - 1 : focused));
+  chart.addEventListener('blur', hide);
+  chart.addEventListener('keydown', (event) => {
+    const moves: Record<string, number> = { ArrowLeft: focused - 1, ArrowRight: focused + 1, Home: 0, End: windows.length - 1 };
+    if (event.key === 'Escape') { hide(); return; }
+    if (!(event.key in moves)) return;
+    event.preventDefault();
+    show(Math.min(windows.length - 1, Math.max(0, moves[event.key]!)));
+  });
 };
 
 // ---- Data ----

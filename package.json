@@ -1,6 +1,6 @@
 {
   "name": "openchamber-token-budget",
-  "version": "1.6.0",
+  "version": "1.8.0",
   "private": true,
   "type": "module",
   "description": "Estimates how many tokens fit in a Claude 5-hour and 7-day window, from the quota percent and the tokens OpenCode records.",

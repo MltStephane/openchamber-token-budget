@@ -5,6 +5,7 @@ import path from 'node:path';
 import { SERVICE_SCHEDULE_PATH, SESSION_EVENTS_PATH, readSessionEventRequest } from '@openchamber/sdk';
 import { estimate, MIN_PERCENT, MIN_SPREAD_WINDOWS, type Estimate } from './estimate.ts';
 import { buildTimeline, type Timeline } from './timeline.ts';
+import { buildHistory, type HistoryWindow } from './history.ts';
 import { MIN_CYCLES, MIN_TOTAL_PERCENT, WINDOW_KEYS, buildCycles, learnRecipe, type Recipe, type Sample, type Usage, type WindowKey } from './learn.ts';
 
 const token = process.env.OPENCHAMBER_SERVICE_TOKEN;
@@ -232,7 +233,7 @@ const refreshActiveSessions = async () => {
 
 // ---- Status section ----
 
-export type WindowView = { estimate: Estimate; timeline: Timeline | null };
+export type WindowView = { estimate: Estimate; timeline: Timeline | null; history: HistoryWindow[] };
 export type StatusView = {
   windows: Record<WindowKey, WindowView>;
   recipe: Recipe & { minCycles: number; minTotalPercent: number };
@@ -253,7 +254,11 @@ const statusView = (): StatusView => {
   const windows = {} as Record<WindowKey, WindowView>;
   for (const key of WINDOW_KEYS) {
     const e = estimate(key, cycles[key], recipe);
-    windows[key] = { estimate: e, timeline: buildTimeline(key, state.samples, usages, state.trackedSince, e.budget, now) };
+    windows[key] = {
+      estimate: e,
+      timeline: buildTimeline(key, state.samples, usages, state.trackedSince, e.budget, now),
+      history: buildHistory(key, state.samples, usages, state.trackedSince, now),
+    };
   }
   return {
     windows,
