@@ -22,9 +22,11 @@ test('one entry per window: tokens used, last quota reading and the budget timed
   expect(past!.percent).toBe(6);
   // Ticks 0→2 then 2→6: from point 1 to point 6, 5 points; gap tokens count half.
   expect(past!.estimated).toBeCloseTo(((100_000 / 2 + 500_000 / 2) / 5) * 100, 0);
+  expect(past!.left).toBeCloseTo(past!.estimated! * 0.94, 0);
   expect(current!.current).toBe(true);
   expect(current!.used).toBe(50_000);
   expect(current!.estimated).toBeNull();
+  expect(current!.left).toBeNull();
 });
 
 test('keeps the last windows only, and flags a window tracked late', () => {

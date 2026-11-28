@@ -33,13 +33,13 @@ Claude shows how much of your 5-hour and weekly quota you have used, as a percen
 
 | | |
 |---|---|
-| 📊 **Used, left, quota** | Tokens used since the reset, tokens left with the margin of error, and the quota with where it will be at the reset. Only the quota is coloured, by level: green, then amber from 70 %, red from 90 %. |
+| 📊 **Used, left, quota** | Tokens used since the reset, tokens left with the margin of error, and the quota with where it will be at the reset. The quota turns red from 90 %. |
 | 📈 **Reset to reset** | One chart per window, from the last reset to the next: tokens used, tokens left, the quota in steps and its projection. Hover, tap or use the arrow keys for the values at any time. |
 | ⏱️ **Pace and warning** | The current pace in % per hour and, when the quota will run out before the reset, the time it will. |
 | 🎯 **Timed on the gauge** | The quota only comes as a whole percent. The budget is measured between the moments the gauge reaches a new point, not from rounded readings. Once 3 windows are measured, every estimate carries its margin. |
 | 🧠 **Learned token costs** | How much a cache read, a cache write or an input token weighs against an output token, learned from your windows and starting from the API price ratios. A cost per model once a second model has 3 windows. |
 | 🗓️ **5-hour and weekly** | Both Claude windows, one tab each. |
-| 🕰️ **History** | The last 12 windows of each kind, three bars each: tokens used, the final quota and the window's own estimated total. Spot a window that ran out, or a budget that moved. |
+| 🕰️ **History** | The last 12 windows of each kind: one bar per window, tokens used then tokens left (together the window's own estimated total), and the final quota as a line across them. Spot a window that ran out, or a budget that moved. |
 | 🌗 **Theme & language** | Follows OpenChamber's theme and `locale`: English and French, English for any other language. |
 | 🔒 **Read-only by design** | Reads the quota and the sessions, keeps only token counts. Writes nothing but its own state file. |
 
@@ -52,7 +52,7 @@ Claude shows how much of your 5-hour and weekly quota you have used, as a percen
 
 <table>
   <tr>
-    <td align="center" width="50%"><img alt="History tab, dark theme: three bars per past 5-hour window (tokens used, final quota, estimated total) and a tooltip on one window" src="docs/screenshots/history-dark.png" width="300" /><br /><sub>History tab, dark theme</sub></td>
+    <td align="center" width="50%"><img alt="History tab, dark theme: one stacked bar per past 5-hour window (tokens used, tokens left) with the final quota as a line, and a tooltip on one window" src="docs/screenshots/history-dark.png" width="300" /><br /><sub>History tab, dark theme</sub></td>
     <td align="center" width="50%"><img alt="History tab, light theme" src="docs/screenshots/history-light.png" width="300" /><br /><sub>History tab, light theme</sub></td>
   </tr>
 </table>
@@ -82,7 +82,7 @@ The first estimate appears once the quota has gone up 3 points within one window
 ## Using it
 
 - **Switch window**: the *5h* and *7d* tabs.
-- **Look back**: the *History* tab, with its own *5h* / *7d* picker on the right. Each group of bars is one window; the running one is faded. Hover, tap or use the arrow keys for its dates and values. A window without a green bar did not see the quota rise 2 points, too few to time its own total.
+- **Look back**: the *History* tab, with its own *5h* / *7d* picker on the right. Each bar is one window, the last one still running. Hover, tap or use the arrow keys for its dates and values. A bar with no grey part did not see the quota rise 2 points, too few to time its own total.
 - **Read a point in time**: hover the chart, tap it on a phone, or focus it with <kbd>Tab</kbd> and walk the readings with <kbd>←</kbd> <kbd>→</kbd> (<kbd>Home</kbd> / <kbd>End</kbd> for the ends, <kbd>Esc</kbd> to close). The shaded part is the time left before the reset; the dotted line is where the quota is heading.
 - **Check the numbers**: unfold *How it's calculated* for each budget with its margin and how much was measured, the token costs with their confidence, and the time of the last reading.
 - **Refresh**: nothing to click. The section reloads every minute while it is open.
@@ -178,7 +178,7 @@ service/main.ts          local HTTP service: quota readings, token reading, stat
 service/learn.ts         windows timed on the gauge, token and model costs (pure)
 service/estimate.ts      budget and margin per window (pure)
 service/timeline.ts      the current window from reset to reset, and the pace (pure)
-service/history.ts       the last windows: tokens used, final quota, estimated total (pure)
+service/history.ts       the last windows: tokens used and left, final quota, estimated total (pure)
 test/                    bun tests
 docs/screenshots/        README screenshots (synthetic data)
 .github/workflows/       CI: tests, typecheck, built files match the sources, guest check

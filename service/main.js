@@ -574,6 +574,7 @@ var buildHistory = (key, samples, usages, trackedSince, now) => {
       used += rawTokens(u);
     }
     const cycle = cycles.find((c) => c.resetAt === resetAt && c.raw > 0);
+    const estimated = cycle ? cycle.raw / cycle.delta * 100 : null;
     return {
       start,
       resetAt,
@@ -581,7 +582,8 @@ var buildHistory = (key, samples, usages, trackedSince, now) => {
       used,
       partial: trackedSince > start,
       percent: last.percent,
-      estimated: cycle ? cycle.raw / cycle.delta * 100 : null
+      estimated,
+      left: estimated === null ? null : Math.max(0, estimated * (100 - last.percent) / 100)
     };
   });
 };

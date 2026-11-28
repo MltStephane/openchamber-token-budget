@@ -15,18 +15,22 @@ const REFRESH_MS = 60_000;
 const CHART_HEIGHT = 120;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 /*
- * Only the quota carries a colour, and the colour means its level. Tokens used are the strong neutral,
- * what is left and the estimated total the muted one. The app's accent is not used: in OpenChamber's
- * own themes it is the same orange as warning, and would read as "nearly out".
- * Each series also has its own shape (solid, dashed, outline), so nothing rests on colour alone.
+ * Tokens used in the strong neutral, tokens left in a solid grey, the quota in the app's accent.
+ * Red marks the one thing worth an alarm: a quota from QUOTA_CRITICAL up. Every series also has its
+ * own shape (area or bar, step line, dashed quota), so nothing rests on colour alone.
  */
-const COLORS = { tokens: 'var(--oc-fg)', left: 'var(--oc-muted)', estimated: 'var(--oc-muted)' };
-/** Quota levels: comfortable below, tight from QUOTA_WARNING, nearly out from QUOTA_CRITICAL. */
-const QUOTA_WARNING = 70;
+const COLORS = {
+  tokens: 'var(--oc-fg)',
+  left: 'var(--oc-muted)',
+  // A solid fill, not a see-through one: the muted grey mixed into the background.
+  leftFill: 'color-mix(in srgb, var(--oc-muted) 45%, var(--oc-bg, transparent))',
+  quota: 'var(--oc-primary)',
+  critical: 'var(--oc-error)',
+};
 const QUOTA_CRITICAL = 90;
-type QuotaLevel = 'ok' | 'warning' | 'critical';
-const quotaLevel = (percent: number): QuotaLevel => (percent >= QUOTA_CRITICAL ? 'critical' : percent >= QUOTA_WARNING ? 'warning' : 'ok');
-const LEVEL_COLORS: Record<QuotaLevel, string> = { ok: 'var(--oc-success)', warning: 'var(--oc-warning)', critical: 'var(--oc-error)' };
+type QuotaLevel = 'ok' | 'critical';
+const quotaLevel = (percent: number): QuotaLevel => (percent >= QUOTA_CRITICAL ? 'critical' : 'ok');
+const LEVEL_COLORS: Record<QuotaLevel, string> = { ok: COLORS.quota, critical: COLORS.critical };
 const quotaColor = (percent: number) => LEVEL_COLORS[quotaLevel(percent)];
 
 const host = connectHost();
@@ -349,16 +353,18 @@ const drawChart = (timeline: Timeline) => {
   });
 };
 
-/** A legend dot; `outline` for a series drawn as an outline. */
-const dot = (color: string, outline = false) => {
-  const node = el('i', outline ? 'dot outline' : 'dot');
+/** A legend mark: a dot for a line's point, a square for a bar, a short line for the quota. */
+type Mark = 'dot' | 'square' | 'line';
+const dot = (color: string, mark: Mark = 'dot') => {
+  // `mark-` prefix: `.line` is already the section's row class.
+  const node = el('i', mark === 'dot' ? 'dot' : `dot mark-${mark}`);
   node.style.setProperty('--dot', color);
   return node;
 };
 
-const tipRow = (text: string, color: string, outline = false) => {
+const tipRow = (text: string, color: string, mark: Mark = 'dot') => {
   const row = el('div', 'row');
-  row.append(dot(color, outline), text);
+  row.append(dot(color, mark), text);
   return row;
 };
 
@@ -408,32 +414,29 @@ const drawHistory = (current: StatusView) => {
     span.append(...dots, label);
     legend.append(span);
   };
-  item(t('history.used'), dot(COLORS.tokens));
-  // The quota's three levels side by side: the legend says the colour is the level.
-  const levels = el('span', 'levels');
-  levels.append(dot(LEVEL_COLORS.ok), dot(LEVEL_COLORS.warning), dot(LEVEL_COLORS.critical));
-  item(t('history.quota'), levels);
-  item(t('history.estimated'), dot(COLORS.estimated, true));
+  item(t('history.used'), dot(COLORS.tokens, 'square'));
+  item(t('history.left'), dot(COLORS.leftFill, 'square'));
+  item(t('history.quota'), dot(COLORS.quota, 'line'));
   kpis.append(legend);
   drawHistoryChart(windows, historyKey);
   notes.textContent = t('history.note');
 };
 
-/** Three bars per window: tokens used and estimated total on the left scale, the last quota reading on the right one. */
+/** One stacked bar per window (used, then left: together the estimated total) and the final quota as a line on the right scale. */
 const drawHistoryChart = (windows: HistoryWindow[], key: WindowKey) => {
   const width = Math.max(240, chartSlot.clientWidth || root.clientWidth - 16);
   const height = CHART_HEIGHT + 10;
   const pad = { left: 36, right: 30, top: 6, bottom: 18 };
   const plotW = width - pad.left - pad.right;
   const plotH = height - pad.top - pad.bottom;
-  // At least 6 slots, so a short history keeps narrow bars instead of three wide blocks.
+  // At least 6 slots, so a short history keeps narrow bars instead of wide blocks.
   const slots = Math.max(windows.length, 6);
   const slot = plotW / slots;
-  const bar = Math.min(10, (slot - 6) / 3);
-  const tokenMax = niceMax(Math.max(1, ...windows.flatMap((w) => [w.used, w.estimated ?? 0])));
+  const bar = Math.max(4, Math.min(14, slot - 8));
+  const tokenMax = niceMax(Math.max(1, ...windows.map((w) => w.used + (w.left ?? 0))));
   const yTokens = (v: number) => pad.top + plotH - (v / tokenMax) * plotH;
   const yPercent = (v: number) => pad.top + plotH - (Math.min(100, v) / 100) * plotH;
-  const groupX = (i: number) => pad.left + i * slot + (slot - 3 * bar) / 2;
+  const center = (i: number) => pad.left + i * slot + slot / 2;
   const now = Date.now();
 
   const chart = svg('svg', { viewBox: `0 0 ${width} ${height}`, height, role: 'img', 'aria-label': t('history.label', { count: windows.length }) });
@@ -451,24 +454,31 @@ const drawHistoryChart = (windows: HistoryWindow[], key: WindowKey) => {
 
   const highlight = svg('rect', { y: pad.top, height: plotH, width: slot, rx: 3, fill: 'var(--oc-hover)', visibility: 'hidden' });
   chart.append(highlight);
-  const rect = (x: number, y: number, color: string, faded: boolean, outline = false) => svg('rect', {
-    // An outline is drawn inside its box: inset by half the stroke.
-    x: outline ? x + 0.5 : x, y: outline ? y + 0.5 : y,
-    width: Math.max(1, bar - (outline ? 2 : 1)), height: Math.max(0, pad.top + plotH - y - (outline ? 0.5 : 0)), rx: 1.5,
-    fill: outline ? 'none' : color, stroke: outline ? color : 'none', 'stroke-width': outline ? 1 : 0, opacity: faded ? 0.5 : 1,
+  const block = (x: number, top: number, bottom: number, fill: string) => svg('rect', {
+    x, y: top, width: bar, height: Math.max(0, bottom - top), rx: 1.5, fill,
   });
   windows.forEach((w, i) => {
-    const x = groupX(i);
-    chart.append(rect(x, yTokens(w.used), COLORS.tokens, w.current));
-    chart.append(rect(x + bar, yPercent(w.percent), quotaColor(w.percent), w.current));
-    if (w.estimated !== null) chart.append(rect(x + 2 * bar, yTokens(w.estimated), COLORS.estimated, w.current, true));
+    const x = center(i) - bar / 2;
+    const usedTop = yTokens(w.used);
+    // Left sits on top of used; a hair of background between them keeps the two parts apart.
+    if (w.left !== null && w.left > 0) chart.append(block(x, yTokens(w.used + w.left), usedTop - 1, COLORS.leftFill));
+    chart.append(block(x, usedTop, pad.top + plotH, COLORS.tokens));
+  });
+  // The final quota of each window, joined: one line on the percent scale, red points from QUOTA_CRITICAL.
+  const points = windows.map((w, i) => [center(i), yPercent(w.percent)] as const);
+  if (points.length > 1) {
+    chart.append(svg('polyline', { points: points.map(([px, py]) => `${px.toFixed(1)},${py.toFixed(1)}`).join(' '), fill: 'none', stroke: COLORS.quota, 'stroke-width': 1.75, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
+  }
+  windows.forEach((w, i) => {
+    const critical = quotaLevel(w.percent) === 'critical';
+    chart.append(svg('circle', { cx: points[i]![0], cy: points[i]![1], r: critical ? 3 : 2.25, fill: quotaColor(w.percent), stroke: 'var(--oc-bg)', 'stroke-width': 1 }));
   });
   // The first and last windows only: more labels collide in a narrow section, and the tooltip has every date.
   const axisLabel = (at: number) => (key === '5h' ? formatWhen(at, now) : formatDay(at));
   const first = svg('text', { x: pad.left, y: height - 4, 'text-anchor': 'start' });
   first.textContent = axisLabel(windows[0]!.start);
   chart.append(first);
-  const lastX = Math.min(pad.left + plotW, groupX(windows.length - 1) + 3 * bar);
+  const lastX = Math.min(pad.left + plotW, center(windows.length - 1) + bar / 2);
   // Room for both labels, or the last one would sit on the first.
   if (windows.length > 1 && lastX - pad.left > 140) {
     const last = svg('text', { x: lastX, y: height - 4, 'text-anchor': 'end' });
@@ -488,9 +498,10 @@ const drawHistoryChart = (windows: HistoryWindow[], key: WindowKey) => {
     highlight.setAttribute('visibility', 'visible');
     const range = t('history.tip.range', { from: formatWhen(w.start, now), to: formatWhen(w.resetAt, now) });
     tip.replaceChildren(el('b', '', w.current ? `${range} · ${t('history.tip.running')}` : range));
-    tip.append(tipRow(t(w.partial ? 'history.tip.usedPartial' : 'history.tip.used', { value: formatTokens(w.used) }), COLORS.tokens));
-    tip.append(tipRow(t('history.tip.quota', { value: formatPercent(w.percent) }), quotaColor(w.percent)));
-    tip.append(tipRow(w.estimated === null ? t('history.tip.unmeasured') : t('history.tip.estimated', { value: formatTokens(w.estimated) }), COLORS.estimated, true));
+    tip.append(tipRow(t(w.partial ? 'history.tip.usedPartial' : 'history.tip.used', { value: formatTokens(w.used) }), COLORS.tokens, 'square'));
+    if (w.left !== null) tip.append(tipRow(t('history.tip.left', { value: formatTokens(w.left) }), COLORS.leftFill, 'square'));
+    tip.append(tipRow(t('history.tip.quota', { value: formatPercent(w.percent) }), quotaColor(w.percent), 'line'));
+    tip.append(el('div', 'tip-sub', w.estimated === null ? t('history.tip.unmeasured') : t('history.tip.estimated', { value: formatTokens(w.estimated) })));
     tip.style.display = 'block';
     const box = chart.getBoundingClientRect();
     const left = ((pad.left + (index + 1) * slot) / width) * box.width;

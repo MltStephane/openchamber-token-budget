@@ -18,6 +18,8 @@ export type HistoryWindow = {
   percent: number;
   /** Raw tokens a full window held, timed on this window's own points; null under two points. */
   estimated: number | null;
+  /** What the window had left at its last reading: estimated × (100 − percent). Null without an estimate. */
+  left: number | null;
 };
 
 export const buildHistory = (key: WindowKey, samples: Sample[], usages: Usage[], trackedSince: number, now: number): HistoryWindow[] => {
@@ -36,6 +38,7 @@ export const buildHistory = (key: WindowKey, samples: Sample[], usages: Usage[],
     }
     // buildCycles keeps a window only when it holds two ticks; match it by its reset.
     const cycle = cycles.find((c) => c.resetAt === resetAt && c.raw > 0);
+    const estimated = cycle ? (cycle.raw / cycle.delta) * 100 : null;
     return {
       start,
       resetAt,
@@ -43,7 +46,8 @@ export const buildHistory = (key: WindowKey, samples: Sample[], usages: Usage[],
       used,
       partial: trackedSince > start,
       percent: last.percent,
-      estimated: cycle ? (cycle.raw / cycle.delta) * 100 : null,
+      estimated,
+      left: estimated === null ? null : Math.max(0, (estimated * (100 - last.percent)) / 100),
     };
   });
 };

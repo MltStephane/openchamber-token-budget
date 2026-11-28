@@ -36,8 +36,13 @@
   .legend { display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem; padding: 0.25rem; font-size: 0.75rem; color: var(--oc-muted); }
   .legend span { display: inline-flex; align-items: center; gap: 0.375rem; }
   .legend .dot { width: 6px; height: 6px; border-radius: 999px; background: var(--dot); }
-  .legend .levels { display: inline-flex; gap: 2px; }
-  .dot.outline { background: transparent !important; box-shadow: inset 0 0 0 1.5px var(--dot); }
+  .dot.mark-square { border-radius: 2px !important; width: 7px !important; height: 7px !important; }
+  .dot.mark-line { width: 12px !important; height: 2px !important; border-radius: 1px !important; }
+  /* Marks take the same 12px in the tooltip, so the texts line up. */
+  .tip .row .dot { flex: none; margin: 0 3px; }
+  .tip .row .dot.mark-square { margin: 0 2.5px; }
+  .tip .row .dot.mark-line { margin: 0; }
+  .tip .tip-sub { color: var(--oc-muted); padding-left: calc(12px + 0.375rem); }
   .note { margin: 0; padding: 0.25rem; font-size: 0.75rem; color: var(--oc-muted); }
   .note[data-tone="warning"] { color: var(--oc-warning-text); }
   .note:empty { display: none; }
