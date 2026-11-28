@@ -350,7 +350,10 @@ var opencodeGet = async (route) => {
     throw new CodedError({ code: "opencodeHttp", status: response.status });
   return response.json();
 };
-var asList = (value) => Array.isArray(value) ? value : value?.items ?? value?.data ?? value?.messages ?? value?.sessions ?? [];
+var asList = (value) => {
+  const list = Array.isArray(value) ? value : value?.items ?? value?.data ?? value?.messages ?? value?.sessions;
+  return Array.isArray(list) ? list : [];
+};
 var n = (value) => toNumber(value) ?? 0;
 var toUsage = (message) => {
   const info = message?.info ?? message;
@@ -390,15 +393,12 @@ var readSessionUsages = async (sessionId) => {
   }
   return found;
 };
-var readActiveSessionIds = async () => {
-  const ids = [];
-  for (const session of asList(await opencodeGet("/api/session/active")).slice(0, ACTIVE_SESSIONS_MAX)) {
-    const id = session?.id ?? session?.sessionID;
-    if (typeof id === "string")
-      ids.push(id);
-  }
-  return ids;
+var toActiveSessionIds = (value) => {
+  const byId = value?.data;
+  const ids = byId && typeof byId === "object" && !Array.isArray(byId) ? Object.entries(byId).filter(([, status]) => status?.type !== "idle").map(([id]) => id) : asList(value).map((session) => session?.id ?? session?.sessionID);
+  return ids.filter((id) => typeof id === "string" && id !== "").slice(0, ACTIVE_SESSIONS_MAX);
 };
+var readActiveSessionIds = async () => toActiveSessionIds(await opencodeGet("/api/session/active"));
 
 // service/state.ts
 import fs2 from "node:fs/promises";

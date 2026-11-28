@@ -22,7 +22,10 @@ const opencodeGet = async (route: string): Promise<any> => {
   return response.json();
 };
 
-export const asList = (value: any): any[] => (Array.isArray(value) ? value : value?.items ?? value?.data ?? value?.messages ?? value?.sessions ?? []);
+export const asList = (value: any): any[] => {
+  const list = Array.isArray(value) ? value : value?.items ?? value?.data ?? value?.messages ?? value?.sessions;
+  return Array.isArray(list) ? list : [];
+};
 const n = (value: unknown) => toNumber(value) ?? 0;
 
 /** Accepts OpenCode's `{ info, parts }` messages as well as flat ones. */
@@ -66,12 +69,17 @@ export const readSessionUsages = async (sessionId: string): Promise<[string, Usa
   return found;
 };
 
-/** The sessions running now. */
-export const readActiveSessionIds = async (): Promise<string[]> => {
-  const ids: string[] = [];
-  for (const session of asList(await opencodeGet('/api/session/active')).slice(0, ACTIVE_SESSIONS_MAX)) {
-    const id = session?.id ?? session?.sessionID;
-    if (typeof id === 'string') ids.push(id);
-  }
-  return ids;
+/**
+ * Ids in an answer of `/api/session/active`: a list of sessions, or a map from session id to its
+ * status (`{ data: { ses_…: { type: 'running' } } }`), idle ones left out.
+ */
+export const toActiveSessionIds = (value: any): string[] => {
+  const byId = value?.data;
+  const ids: unknown[] = byId && typeof byId === 'object' && !Array.isArray(byId)
+    ? Object.entries(byId).filter(([, status]: [string, any]) => status?.type !== 'idle').map(([id]) => id)
+    : asList(value).map((session) => session?.id ?? session?.sessionID);
+  return ids.filter((id): id is string => typeof id === 'string' && id !== '').slice(0, ACTIVE_SESSIONS_MAX);
 };
+
+/** The sessions running now. */
+export const readActiveSessionIds = async (): Promise<string[]> => toActiveSessionIds(await opencodeGet('/api/session/active'));

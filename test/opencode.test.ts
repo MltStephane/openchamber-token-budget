@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { asList, toUsage } from '../service/opencode.ts';
+import { asList, toActiveSessionIds, toUsage } from '../service/opencode.ts';
 
 const tokens = { input: 3, output: 120, reasoning: 8, cache: { read: 40_000, write: 900 } };
 const counts = { input: 3, output: 120, reasoning: 8, cacheRead: 40_000, cacheWrite: 900 };
@@ -37,5 +37,28 @@ describe('asList', () => {
     expect(asList({ sessions: [4] })).toEqual([4]);
     expect(asList(null)).toEqual([]);
     expect(asList({})).toEqual([]);
+  });
+
+  test('never returns something that is not a list', () => {
+    expect(asList({ data: { ses_a: { type: 'running' } } })).toEqual([]);
+  });
+});
+
+describe('toActiveSessionIds', () => {
+  test('reads the map of statuses OpenCode answers, idle sessions left out', () => {
+    expect(toActiveSessionIds({ data: { ses_a: { type: 'running' }, ses_b: { type: 'retry' }, ses_c: { type: 'idle' } } })).toEqual(['ses_a', 'ses_b']);
+  });
+
+  test('reads a list of sessions', () => {
+    expect(toActiveSessionIds({ data: [{ id: 'ses_a' }, { sessionID: 'ses_b' }, { id: 3 }] })).toEqual(['ses_a', 'ses_b']);
+    expect(toActiveSessionIds([{ id: 'ses_a' }])).toEqual(['ses_a']);
+  });
+
+  test('keeps at most 8 sessions and accepts an empty or odd answer', () => {
+    const many = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`ses_${i}`, { type: 'running' }]));
+    expect(toActiveSessionIds({ data: many })).toHaveLength(8);
+    expect(toActiveSessionIds({ data: {} })).toEqual([]);
+    expect(toActiveSessionIds(null)).toEqual([]);
+    expect(toActiveSessionIds('nope')).toEqual([]);
   });
 });
