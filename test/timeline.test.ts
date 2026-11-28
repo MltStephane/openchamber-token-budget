@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { buildTimeline } from '../service/timeline.ts';
-import type { Sample, Usage } from '../service/learn.ts';
+import type { Sample, Usage } from '../service/model.ts';
 
 const H = 3600_000;
 const reset = 10 * H;

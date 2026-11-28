@@ -1,5 +1,7 @@
 // Budget of a window from measured windows and a recipe. Pure: no I/O.
-import { weightedTokens, type Cycle, type Recipe, type WindowKey } from './learn.ts';
+import type { Cycle } from './cycles.ts';
+import type { WindowKey } from './model.ts';
+import { weightedTokens, type Recipe } from './recipe.ts';
 
 export type Estimate = {
   key: WindowKey;

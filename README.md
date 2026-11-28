@@ -113,7 +113,7 @@ The section runs in a sandboxed iframe with no network. It goes through `host.se
 - **Readings**: `service.schedule` wakes the service every 3 minutes, window open or not. It reads the quota when tokens moved since the last reading, and every 30 minutes otherwise. The tighter the readings, the more precisely each new point is timed.
 - **Rate limit**: Anthropic refuses reads that come too often, counting OpenChamber's own Claude card. After a refusal the service waits 5 minutes, then twice as long after each refusal in a row, up to an hour; the section shows when the next reading is due.
 - **Tokens**: on each wake-up, when a turn ends (`sessionEvents`) and while the section is open, the service reads the last 200 messages of the running sessions and their subagents through OpenCode's read-only access (`provides: ["opencode"]`). A long turn is followed as it runs, not only when it ends. Only the token counts of Claude replies are kept: input, output, reasoning, cache read, cache write, model and time.
-- **State**: readings and token counts in `~/.openchamber-token-budget/state.json`, kept 60 days. It is the only file the service writes.
+- **State**: readings and token counts in `~/.openchamber-token-budget/state.json`, kept 60 days, saved at most every 2 seconds and on exit. It is the only file the service writes; a file it cannot read is kept aside as `state.json.corrupt-<time>`.
 
 ### The estimate
 
@@ -127,7 +127,7 @@ The section runs in a sandboxed iframe with no network. It goes through `host.se
 | Route | Body | Response |
 |---|---|---|
 | `GET /health` | | `{}` |
-| `GET /status` | | The section's data (`StatusView` in `service/main.ts`): per window the estimate, the timeline and the history, the token costs, the last error |
+| `GET /status` | | The section's data (`StatusView` in `service/contract.ts`): per window the estimate, the timeline and the history, the token costs, the last error |
 | `POST /session-events` | `GuestSessionEventRequest` | `{ ok: true }`, then reads the session's tokens |
 | `POST /schedule` | | `{ ok: true }` at once, then reads the running sessions and, if tokens moved, the quota |
 
@@ -147,12 +147,12 @@ Errors come back as a code (`claudeLogin`, `claudeExpired`, `anthropicHttp`, `an
 ```sh
 bun install
 bun run build       # status/main.js (browser) + service/main.js (Node), via openchamber-guest-bundle
-bun test            # estimate, learning, timeline, history, i18n
+bun test            # estimate, learning, regression, timeline, history, view, state file, quota and token parsing, i18n
 bun run typecheck   # tsc --noEmit
 bun run check       # openchamber-guest-check
 ```
 
-The tests cover the tick-to-tick timing and its error, the learned token and model costs on simulated windows with known costs, windows set aside, the timeline and the pace, and the dictionaries (same keys and placeholders in English and French).
+The tests cover the tick-to-tick timing and its error, the learned token and model costs on simulated windows with known costs, windows set aside, the timeline and the pace, the section's data, the state file checks, the quota and token parsing, and the dictionaries (same keys and placeholders in English and French).
 
 Test the service by hand. Outside OpenChamber it has no OpenCode access, so it reads the quota but no tokens:
 
@@ -172,10 +172,24 @@ curl -H 'Authorization: Bearer t' http://127.0.0.1:4599/status
 package.json             manifest (openchamber.contributes: service, sessionEvents, statusSection)
 AGENTS.md / CONTEXT.md   working rules and product context for coding agents
 status/index.html        page loaded in the Work Status frame, with its styles
-status/main.ts           section: tabs, key figures, chart, pace, calculation details
+status/main.ts           section: state, loading, tabs, key figures, pace
+status/timeline-chart.ts the current window's chart, from reset to reset
+status/history-chart.ts  the last windows' chart: stacked bars and final quota
+status/chart-kit.ts      what both charts share: geometry, grid, tooltip, pointer and keyboard
+status/facts.ts          "How it's calculated"
+status/dom.ts            DOM builders: elements, lines, legend marks
+status/palette.ts        series colours and the critical quota level
 status/i18n.ts           EN / FR dictionaries, numbers, times and durations
-service/main.ts          local HTTP service: quota readings, token reading, state file, /status
-service/learn.ts         windows timed on the gauge, token and model costs (pure)
+service/main.ts          local HTTP service: routes, quota readings and token reading wired together
+service/contract.ts      what GET /status returns, shared with the section
+service/state.ts         the state file: checked on load, saved at most every 2 s
+service/anthropic.ts     the quota percent from Anthropic's usage endpoint, back-off after a refusal
+service/opencode.ts      token counts of Claude replies, read from OpenCode
+service/view.ts          everything the section draws, from the state (pure)
+service/model.ts         readings, token counts and windows (pure)
+service/cycles.ts        windows timed on the gauge (pure)
+service/recipe.ts        token and model costs (pure)
+service/ridge.ts         the regression behind the costs (pure)
 service/estimate.ts      budget and margin per window (pure)
 service/timeline.ts      the current window from reset to reset, and the pace (pure)
 service/history.ts       the last windows: tokens used and left, final quota, estimated total (pure)

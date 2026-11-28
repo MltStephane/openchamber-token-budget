@@ -1,9 +1,7 @@
 // The current window from its last reset to now. Pure: no I/O.
-import { rawTokens, type Sample, type Usage, type WindowKey } from './learn.ts';
+import { WINDOW_MS, rawTokens, sameReset, type Sample, type Usage, type WindowKey } from './model.ts';
 
 const HOUR = 3600_000;
-export const WINDOW_MS: Record<WindowKey, number> = { '5h': 5 * HOUR, '7d': 7 * 24 * HOUR };
-const SAME_RESET_MS = 15 * 60 * 1000;
 const MAX_POINTS = 240;
 
 export type TimelinePoint = {
@@ -49,7 +47,7 @@ export const buildTimeline = (key: WindowKey, samples: Sample[], usages: Usage[]
   const resetAt = latest?.windows[key]!.resetAt ?? null;
   if (!latest || resetAt === null || resetAt <= now) return null;
   const start = resetAt - WINDOW_MS[key];
-  const readings = withKey.filter((s) => s.at >= start && Math.abs(s.windows[key]!.resetAt! - resetAt) < SAME_RESET_MS);
+  const readings = withKey.filter((s) => s.at >= start && sameReset(s.windows[key]!.resetAt, resetAt));
   const spent = usages.filter((u) => u.at > start && u.at <= now).sort((a, b) => a.at - b.at);
 
   const available = (percent: number) => (budget === null ? null : Math.max(0, (budget * (100 - percent)) / 100));

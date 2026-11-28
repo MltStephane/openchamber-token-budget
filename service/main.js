@@ -1,8 +1,7 @@
 // service/main.ts
 import http from "node:http";
-import fs from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
+import os2 from "node:os";
+import path3 from "node:path";
 // node_modules/@openchamber/sdk/dist/scrollbar-style.js
 var GUEST_SCROLLING_ATTRIBUTE = "data-oc-scrolling";
 var GUEST_SCROLLBAR_CSS = `
@@ -233,30 +232,333 @@ var QUOTA_PROVIDER_IDLE_MS = 10 * 60000;
 // node_modules/@openchamber/sdk/dist/service-surface.js
 var SURFACE_CONTROLLERS = ["none", "agent", "user"];
 var CONTROLLERS = new Set(SURFACE_CONTROLLERS);
-// service/learn.ts
+// service/anthropic.ts
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
+// service/contract.ts
+var ERROR_CODES = ["claudeLogin", "claudeExpired", "anthropicHttp", "anthropicFormat", "anthropicUnreachable", "opencodeDenied", "opencodeHttp", "unknown"];
+
+class CodedError extends Error {
+  detail;
+  constructor(detail) {
+    super(detail.code);
+    this.detail = detail;
+  }
+}
+var toServiceError = (error, fallback) => error instanceof CodedError ? error.detail : { code: fallback };
+
+// service/model.ts
 var WINDOW_KEYS = ["5h", "7d"];
-var TYPES = ["input", "output", "cacheRead", "cacheWrite"];
-var PRICE_WEIGHTS = { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 };
-var REFERENCE = "output";
-var relativeToReference = (weights) => {
-  const out = { ...weights };
-  for (const t of TYPES)
-    out[t] = weights[t] / weights[REFERENCE];
-  return out;
-};
-var MIN_CYCLES = 5;
-var MIN_TOTAL_PERCENT = 10;
-var MIN_MODEL_CYCLES = 3;
+var HOUR = 3600000;
+var WINDOW_MS = { "5h": 5 * HOUR, "7d": 7 * 24 * HOUR };
 var SAME_RESET_MS = 15 * 60 * 1000;
-var MIN_VARIANCE = 0.05;
-var PRIOR_STRENGTH = 20;
-var MODEL_PRIOR_STRENGTH = 20;
-var OUTLIER_POINTS = 1;
-var OUTLIER_SIGMAS = 3;
+var TYPES = ["input", "output", "cacheRead", "cacheWrite"];
+var sameReset = (a, b) => a !== null && b !== null && Math.abs(a - b) < SAME_RESET_MS;
+var rawTokens = (u) => u.input + u.output + u.reasoning + u.cacheRead + u.cacheWrite;
+var toTimestamp = (value) => {
+  if (typeof value === "number" && Number.isFinite(value))
+    return value < 1000000000000 ? value * 1000 : value;
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+};
+var toNumber = (value) => typeof value === "number" && Number.isFinite(value) ? value : typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value)) ? Number(value) : null;
+
+// service/anthropic.ts
+var USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
+var RATE_LIMIT_COOLDOWN_MS = 5 * 60 * 1000;
+var RATE_LIMIT_COOLDOWN_MAX_MS = 60 * 60 * 1000;
+var parseUsage = (payload) => {
+  const windows = {};
+  const put = (key, percent, resetAt) => {
+    const p = toNumber(percent);
+    if (p !== null)
+      windows[key] = { percent: p, resetAt: toTimestamp(resetAt) };
+  };
+  if (Array.isArray(payload?.limits)) {
+    for (const limit of payload.limits) {
+      if (limit?.kind === "session")
+        put("5h", limit.percent, limit.resets_at);
+      if (limit?.kind === "weekly_all")
+        put("7d", limit.percent, limit.resets_at);
+    }
+  }
+  if (!windows["5h"] && payload?.five_hour)
+    put("5h", payload.five_hour.utilization, payload.five_hour.resets_at);
+  if (!windows["7d"] && payload?.seven_day)
+    put("7d", payload.seven_day.utilization, payload.seven_day.resets_at);
+  return windows;
+};
+var nextCooldown = (refusalsInARow, retryAfterHeader) => {
+  const retry = Number(retryAfterHeader) * 1000;
+  const backoff = Math.min(RATE_LIMIT_COOLDOWN_MAX_MS, RATE_LIMIT_COOLDOWN_MS * 2 ** refusalsInARow);
+  return Math.min(RATE_LIMIT_COOLDOWN_MAX_MS, Math.max(Number.isFinite(retry) ? retry : 0, backoff));
+};
+var readAccessToken = async () => {
+  const dir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
+  let blob;
+  try {
+    blob = JSON.parse(await fs.readFile(path.join(dir, ".credentials.json"), "utf8"));
+  } catch {
+    throw new CodedError({ code: "claudeLogin" });
+  }
+  const oauth = blob?.claudeAiOauth;
+  if (!oauth?.accessToken)
+    throw new CodedError({ code: "claudeLogin" });
+  if (typeof oauth.expiresAt === "number" && oauth.expiresAt <= Date.now()) {
+    throw new CodedError({ code: "claudeExpired" });
+  }
+  return oauth.accessToken;
+};
+var fetchUsage = async () => {
+  const response = await fetch(USAGE_URL, {
+    headers: { Authorization: `Bearer ${await readAccessToken()}`, "anthropic-beta": "oauth-2025-04-20" },
+    signal: AbortSignal.timeout(15000)
+  });
+  if (response.status === 429)
+    return { refused: true, retryAfter: response.headers.get("retry-after") };
+  if (response.status === 401)
+    throw new CodedError({ code: "claudeExpired" });
+  if (!response.ok)
+    throw new CodedError({ code: "anthropicHttp", status: response.status });
+  const windows = parseUsage(await response.json());
+  if (Object.keys(windows).length === 0)
+    throw new CodedError({ code: "anthropicFormat" });
+  return { refused: false, windows };
+};
+
+// service/opencode.ts
+var CLAUDE_PROVIDERS = new Set(["claude-agent", "anthropic", "claude-code"]);
+var MESSAGES_PER_READ = 200;
+var ACTIVE_SESSIONS_MAX = 8;
+var opencodeGet = async (route) => {
+  const url = process.env.OPENCHAMBER_OPENCODE_URL;
+  const token = process.env.OPENCHAMBER_SERVICE_TOKEN;
+  if (!url || !token)
+    throw new CodedError({ code: "opencodeDenied" });
+  const response = await fetch(`${url}${route}`, {
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+    signal: AbortSignal.timeout(15000)
+  });
+  if (response.status === 401 || response.status === 403)
+    throw new CodedError({ code: "opencodeDenied" });
+  if (!response.ok)
+    throw new CodedError({ code: "opencodeHttp", status: response.status });
+  return response.json();
+};
+var asList = (value) => Array.isArray(value) ? value : value?.items ?? value?.data ?? value?.messages ?? value?.sessions ?? [];
+var n = (value) => toNumber(value) ?? 0;
+var toUsage = (message) => {
+  const info = message?.info ?? message;
+  const role = info?.role ?? info?.type ?? message?.type;
+  const provider = info?.providerID ?? info?.model?.providerID;
+  const tokens = info?.tokens;
+  const at = toTimestamp(info?.time?.completed);
+  const id = info?.id ?? message?.id;
+  const model = info?.modelID ?? info?.model?.id;
+  if (role !== "assistant" || !CLAUDE_PROVIDERS.has(provider) || !tokens || at === null || typeof id !== "string")
+    return null;
+  return [id, {
+    at,
+    ...typeof model === "string" && model ? { model } : {},
+    input: n(tokens.input),
+    output: n(tokens.output),
+    reasoning: n(tokens.reasoning),
+    cacheRead: n(tokens.cache?.read),
+    cacheWrite: n(tokens.cache?.write)
+  }];
+};
+var readSessionUsages = async (sessionId) => {
+  const ids = [sessionId];
+  try {
+    for (const child of asList(await opencodeGet(`/api/session?parentID=${encodeURIComponent(sessionId)}`))) {
+      if (typeof child?.id === "string")
+        ids.push(child.id);
+    }
+  } catch {}
+  const found = [];
+  for (const id of ids) {
+    for (const message of asList(await opencodeGet(`/api/session/${encodeURIComponent(id)}/message?limit=${MESSAGES_PER_READ}`))) {
+      const usage = toUsage(message);
+      if (usage)
+        found.push(usage);
+    }
+  }
+  return found;
+};
+var readActiveSessionIds = async () => {
+  const ids = [];
+  for (const session of asList(await opencodeGet("/api/session/active")).slice(0, ACTIVE_SESSIONS_MAX)) {
+    const id = session?.id ?? session?.sessionID;
+    if (typeof id === "string")
+      ids.push(id);
+  }
+  return ids;
+};
+
+// service/state.ts
+import fs2 from "node:fs/promises";
+import path2 from "node:path";
+var KEEP_MS = 60 * 24 * 60 * 60 * 1000;
+var SAVE_GAP_MS = 2000;
+var freshState = (now) => ({
+  trackedSince: now,
+  samples: [],
+  usages: {},
+  lastSampleAt: 0,
+  cooldownUntil: 0,
+  rateLimited: 0,
+  errors: { quota: null, tokens: null }
+});
+var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var isFiniteNumber = (value) => typeof value === "number" && Number.isFinite(value);
+var numberOr = (value, fallback) => isFiniteNumber(value) ? value : fallback;
+var toSample = (raw) => {
+  if (!isRecord(raw) || !isFiniteNumber(raw.at) || !isRecord(raw.windows))
+    return null;
+  const windows = {};
+  for (const key of WINDOW_KEYS) {
+    const window2 = raw.windows[key];
+    if (!isRecord(window2) || !isFiniteNumber(window2.percent))
+      continue;
+    if (window2.resetAt !== null && !isFiniteNumber(window2.resetAt))
+      continue;
+    windows[key] = { percent: window2.percent, resetAt: window2.resetAt };
+  }
+  return Object.keys(windows).length > 0 ? { at: raw.at, windows } : null;
+};
+var toUsage2 = (raw) => {
+  if (!isRecord(raw))
+    return null;
+  const { at, model, input, output, reasoning, cacheRead, cacheWrite } = raw;
+  if (![at, input, output, reasoning, cacheRead, cacheWrite].every(isFiniteNumber))
+    return null;
+  if (model !== undefined && typeof model !== "string")
+    return null;
+  return {
+    at,
+    ...model ? { model } : {},
+    input,
+    output,
+    reasoning,
+    cacheRead,
+    cacheWrite
+  };
+};
+var toServiceError2 = (raw) => {
+  if (!isRecord(raw) || !ERROR_CODES.includes(raw.code))
+    return null;
+  return { code: raw.code, ...isFiniteNumber(raw.status) ? { status: raw.status } : {} };
+};
+var sanitizeState = (raw, now = Date.now()) => {
+  const state = freshState(now);
+  if (!isRecord(raw))
+    return state;
+  state.trackedSince = numberOr(raw.trackedSince, now);
+  state.lastSampleAt = numberOr(raw.lastSampleAt, 0);
+  state.cooldownUntil = numberOr(raw.cooldownUntil, 0);
+  state.rateLimited = Math.max(0, numberOr(raw.rateLimited, 0));
+  if (Array.isArray(raw.samples)) {
+    for (const entry of raw.samples) {
+      const sample = toSample(entry);
+      if (sample)
+        state.samples.push(sample);
+    }
+  }
+  if (isRecord(raw.usages)) {
+    for (const [id, entry] of Object.entries(raw.usages)) {
+      const usage = toUsage2(entry);
+      if (usage)
+        state.usages[id] = usage;
+    }
+  }
+  if (isRecord(raw.errors))
+    state.errors = { quota: toServiceError2(raw.errors.quota), tokens: toServiceError2(raw.errors.tokens) };
+  return state;
+};
+var isMissing = (error) => isRecord(error) && error.code === "ENOENT";
+var loadState = async (filePath) => {
+  let raw;
+  try {
+    raw = JSON.parse(await fs2.readFile(filePath, "utf8"));
+  } catch (error) {
+    if (!isMissing(error))
+      await fs2.rename(filePath, `${filePath}.corrupt-${Date.now()}`).catch(() => {
+        return;
+      });
+    return freshState(Date.now());
+  }
+  return sanitizeState(raw);
+};
+var createStore = async (filePath) => {
+  const state = await loadState(filePath);
+  let queue = Promise.resolve();
+  let dirty = false;
+  let lastWriteAt = 0;
+  let timer = null;
+  let writing = Promise.resolve();
+  const write = async () => {
+    if (!dirty)
+      return;
+    dirty = false;
+    lastWriteAt = Date.now();
+    try {
+      await fs2.mkdir(path2.dirname(filePath), { recursive: true, mode: 448 });
+      const tmp = `${filePath}.tmp`;
+      await fs2.writeFile(tmp, JSON.stringify(state));
+      await fs2.rename(tmp, filePath);
+    } catch {
+      dirty = true;
+    }
+  };
+  const save = () => {
+    writing = writing.then(write);
+    return writing;
+  };
+  const scheduleSave = () => {
+    dirty = true;
+    if (timer)
+      return;
+    timer = setTimeout(() => {
+      timer = null;
+      save();
+    }, Math.max(0, lastWriteAt + SAVE_GAP_MS - Date.now()));
+    timer.unref();
+  };
+  return {
+    state: () => state,
+    update: (change) => {
+      const run = queue.then(async () => {
+        await change(state);
+        const cutoff = Date.now() - KEEP_MS;
+        state.samples = state.samples.filter((s) => s.at >= cutoff);
+        for (const [id, u] of Object.entries(state.usages))
+          if (u.at < cutoff)
+            delete state.usages[id];
+        scheduleSave();
+      });
+      queue = run.catch(() => {
+        return;
+      });
+      return run;
+    },
+    flush: () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      return save();
+    }
+  };
+};
+
+// service/cycles.ts
 var zero = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 var modelOf = (u) => u.model || "inconnu";
-var rawTokens = (u) => u.input + u.output + u.reasoning + u.cacheRead + u.cacheWrite;
-var sameReset = (a, b) => a !== null && b !== null && Math.abs(a - b) < SAME_RESET_MS;
 var groupByWindow = (key, samples, trackedSince) => {
   const sorted = samples.filter((s) => s.at >= trackedSince && s.windows[key]?.resetAt != null).sort((a, b) => a.at - b.at);
   const groups = [];
@@ -314,23 +616,8 @@ var buildCycles = (key, samples, usages, trackedSince) => {
   }
   return cycles;
 };
-var weightedTokens = (cycle, recipe) => {
-  let sum = 0;
-  for (const [model, totals] of Object.entries(cycle.byModel)) {
-    const factor = recipe.modelFactors[model] ?? 1;
-    for (const type of TYPES)
-      sum += factor * recipe.weights[type] * totals[type];
-  }
-  return sum;
-};
-var priceRecipe = (cyclesUsed = 0, cyclesExcluded = 0) => ({
-  source: "prices",
-  weights: relativeToReference(PRICE_WEIGHTS),
-  confidence: zero(),
-  modelFactors: {},
-  cyclesUsed,
-  cyclesExcluded
-});
+
+// service/ridge.ts
 var invert = (matrix) => {
   const size = matrix.length;
   const a = matrix.map((row, i) => [...row, ...Array.from({ length: size }, (_, j) => i === j ? 1 : 0)]);
@@ -355,7 +642,6 @@ var invert = (matrix) => {
   }
   return a.map((row) => row.slice(size));
 };
-var varianceOf = (c) => (c.raw > 0 ? (c.delta * c.rawError / c.raw) ** 2 : 0) + MIN_VARIANCE;
 var fitTowardOne = (features, targets, variances, start, strength) => {
   const u = [...start];
   for (let round = 0;round < 200; round += 1) {
@@ -395,6 +681,43 @@ var confidenceOf = (features, variances, strength) => {
     return Array(size).fill(0);
   return inverse.map((row, i) => Math.min(1, Math.max(0, 1 - strength * row[i])));
 };
+
+// service/recipe.ts
+var PRICE_WEIGHTS = { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 };
+var REFERENCE = "output";
+var relativeToReference = (weights) => {
+  const out = { ...weights };
+  for (const t of TYPES)
+    out[t] = weights[t] / weights[REFERENCE];
+  return out;
+};
+var MIN_CYCLES = 5;
+var MIN_TOTAL_PERCENT = 10;
+var MIN_MODEL_CYCLES = 3;
+var MIN_VARIANCE = 0.05;
+var PRIOR_STRENGTH = 20;
+var MODEL_PRIOR_STRENGTH = 20;
+var OUTLIER_POINTS = 1;
+var OUTLIER_SIGMAS = 3;
+var zero2 = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+var weightedTokens = (cycle, recipe) => {
+  let sum = 0;
+  for (const [model, totals] of Object.entries(cycle.byModel)) {
+    const factor = recipe.modelFactors[model] ?? 1;
+    for (const type of TYPES)
+      sum += factor * recipe.weights[type] * totals[type];
+  }
+  return sum;
+};
+var priceRecipe = (cyclesUsed = 0, cyclesExcluded = 0) => ({
+  source: "prices",
+  weights: relativeToReference(PRICE_WEIGHTS),
+  confidence: zero2(),
+  modelFactors: {},
+  cyclesUsed,
+  cyclesExcluded
+});
+var varianceOf = (c) => (c.raw > 0 ? (c.delta * c.rawError / c.raw) ** 2 : 0) + MIN_VARIANCE;
 var fit = (cycles, excluded) => {
   const priceTotal = cycles.reduce((sum, c) => sum + weightedTokens(c, { weights: PRICE_WEIGHTS, modelFactors: {} }), 0);
   const percentTotal = cycles.reduce((sum, c) => sum + c.delta, 0);
@@ -439,11 +762,11 @@ var fit = (cycles, excluded) => {
   }
   const reference = TYPES.indexOf(REFERENCE);
   u[reference] = Math.max(0.05, u[reference]);
-  const weights = zero();
+  const weights = zero2();
   TYPES.forEach((t, k) => {
     weights[t] = PRICE_WEIGHTS[t] * u[k];
   });
-  const confidence = zero();
+  const confidence = zero2();
   confidenceOf(typeFeatures, variances, PRIOR_STRENGTH).forEach((value, k) => {
     confidence[TYPES[k]] = value;
   });
@@ -491,12 +814,42 @@ var estimate = (key, cycles, recipe) => {
   };
 };
 
+// service/history.ts
+var HISTORY_MAX = 12;
+var buildHistory = (key, samples, usages, trackedSince, cycles, now) => {
+  const ordered = [...usages].sort((a, b) => a.at - b.at);
+  return groupByWindow(key, samples, trackedSince).slice(-HISTORY_MAX).map((readings) => {
+    const last = readings.at(-1).windows[key];
+    const resetAt = last.resetAt;
+    const start = resetAt - WINDOW_MS[key];
+    const end = Math.min(resetAt, now);
+    let used = 0;
+    for (const u of ordered) {
+      if (u.at <= start)
+        continue;
+      if (u.at > end)
+        break;
+      used += rawTokens(u);
+    }
+    const cycle = cycles.find((c) => c.resetAt === resetAt && c.raw > 0);
+    const estimated = cycle ? cycle.raw / cycle.delta * 100 : null;
+    return {
+      start,
+      resetAt,
+      current: resetAt > now,
+      used,
+      partial: trackedSince > start,
+      percent: last.percent,
+      estimated,
+      left: estimated === null ? null : Math.max(0, estimated * (100 - last.percent) / 100)
+    };
+  });
+};
+
 // service/timeline.ts
-var HOUR = 3600000;
-var WINDOW_MS = { "5h": 5 * HOUR, "7d": 7 * 24 * HOUR };
-var SAME_RESET_MS2 = 15 * 60 * 1000;
+var HOUR2 = 3600000;
 var MAX_POINTS = 240;
-var PACE_LOOKBACK_MS = { "5h": HOUR, "7d": 24 * HOUR };
+var PACE_LOOKBACK_MS = { "5h": HOUR2, "7d": 24 * HOUR2 };
 var buildTimeline = (key, samples, usages, trackedSince, budget, now) => {
   const withKey = samples.filter((s) => s.windows[key]?.resetAt != null).sort((a, b) => a.at - b.at);
   const latest = withKey.at(-1);
@@ -504,7 +857,7 @@ var buildTimeline = (key, samples, usages, trackedSince, budget, now) => {
   if (!latest || resetAt === null || resetAt <= now)
     return null;
   const start = resetAt - WINDOW_MS[key];
-  const readings = withKey.filter((s) => s.at >= start && Math.abs(s.windows[key].resetAt - resetAt) < SAME_RESET_MS2);
+  const readings = withKey.filter((s) => s.at >= start && sameReset(s.windows[key].resetAt, resetAt));
   const spent = usages.filter((u) => u.at > start && u.at <= now).sort((a, b) => a.at - b.at);
   const available = (percent) => budget === null ? null : Math.max(0, budget * (100 - percent) / 100);
   const points = [{ at: start, tokens: 0, percent: 0, available: available(0) }];
@@ -540,271 +893,33 @@ var paceOf = (key, start, resetAt, now, percent, readings, spent, budget, tracke
   let basis;
   if (budget !== null && budget > 0) {
     const tokens = spent.filter((u) => u.at > from).reduce((s, u) => s + rawTokens(u), 0);
-    percentPerHour = tokens / budget * 100 / (span / HOUR);
+    percentPerHour = tokens / budget * 100 / (span / HOUR2);
     basis = "tokens";
   } else {
     const before = [...readings].reverse().find((r) => r.at <= from) ?? readings[0];
     if (!before || now - before.at < 10 * 60000)
       return null;
-    percentPerHour = (percent - before.windows[key].percent) / ((now - before.at) / HOUR);
+    percentPerHour = (percent - before.windows[key].percent) / ((now - before.at) / HOUR2);
     basis = "percent";
   }
-  const hoursLeft = (resetAt - now) / HOUR;
+  const hoursLeft = (resetAt - now) / HOUR2;
   const projected = percent + percentPerHour * hoursLeft;
-  const exhaustAt = percentPerHour > 0 && projected >= 100 ? now + (100 - percent) / percentPerHour * HOUR : null;
+  const exhaustAt = percentPerHour > 0 && projected >= 100 ? now + (100 - percent) / percentPerHour * HOUR2 : null;
   return { percentPerHour, projectedAtReset: Math.min(100, projected), exhaustAt, lookback: span, basis };
 };
 
-// service/history.ts
-var HISTORY_MAX = 12;
-var buildHistory = (key, samples, usages, trackedSince, now) => {
-  const ordered = [...usages].sort((a, b) => a.at - b.at);
-  const cycles = buildCycles(key, samples, usages, trackedSince);
-  return groupByWindow(key, samples, trackedSince).slice(-HISTORY_MAX).map((readings) => {
-    const last = readings.at(-1).windows[key];
-    const resetAt = last.resetAt;
-    const start = resetAt - WINDOW_MS[key];
-    const end = Math.min(resetAt, now);
-    let used = 0;
-    for (const u of ordered) {
-      if (u.at <= start)
-        continue;
-      if (u.at > end)
-        break;
-      used += rawTokens(u);
-    }
-    const cycle = cycles.find((c) => c.resetAt === resetAt && c.raw > 0);
-    const estimated = cycle ? cycle.raw / cycle.delta * 100 : null;
-    return {
-      start,
-      resetAt,
-      current: resetAt > now,
-      used,
-      partial: trackedSince > start,
-      percent: last.percent,
-      estimated,
-      left: estimated === null ? null : Math.max(0, estimated * (100 - last.percent) / 100)
-    };
-  });
-};
-
-// service/main.ts
-var token = process.env.OPENCHAMBER_SERVICE_TOKEN;
-var opencodeUrl = process.env.OPENCHAMBER_OPENCODE_URL;
-var CLAUDE_PROVIDERS = new Set(["claude-agent", "anthropic", "claude-code"]);
-var USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
-var ACTIVE_SAMPLE_GAP_MS = 3 * 60 * 1000 - 1e4;
-var IDLE_SAMPLE_GAP_MS = 30 * 60 * 1000;
-var MESSAGES_PER_READ = 200;
-var RATE_LIMIT_COOLDOWN_MS = 5 * 60 * 1000;
-var RATE_LIMIT_COOLDOWN_MAX_MS = 60 * 60 * 1000;
-var ACTIVE_REFRESH_MS = 30 * 1000;
-var KEEP_MS = 60 * 24 * 60 * 60 * 1000;
-var stateDir = path.join(os.homedir(), ".openchamber-token-budget");
-var statePath = path.join(stateDir, "state.json");
-
-class CodedError extends Error {
-  detail;
-  constructor(detail) {
-    super(detail.code);
-    this.detail = detail;
-  }
-}
-var toServiceError = (error, fallback) => error instanceof CodedError ? error.detail : { code: fallback };
-var freshState = () => ({ trackedSince: Date.now(), samples: [], usages: {}, lastSampleAt: 0, cooldownUntil: 0, rateLimited: 0, error: null });
-var loadState = async () => {
-  try {
-    const saved = JSON.parse(await fs.readFile(statePath, "utf8"));
-    if (typeof saved.error === "string")
-      saved.error = null;
-    return { ...freshState(), ...saved };
-  } catch {
-    return freshState();
-  }
-};
-var state = await loadState();
-var queue = Promise.resolve();
-var update = (change) => {
-  const run = queue.then(async () => {
-    await change();
-    const cutoff = Date.now() - KEEP_MS;
-    state.samples = state.samples.filter((s) => s.at >= cutoff);
-    for (const [id, u] of Object.entries(state.usages))
-      if (u.at < cutoff)
-        delete state.usages[id];
-    await fs.mkdir(stateDir, { recursive: true, mode: 448 });
-    const tmp = `${statePath}.tmp`;
-    await fs.writeFile(tmp, JSON.stringify(state));
-    await fs.rename(tmp, statePath);
-  });
-  queue = run.catch(() => {
-    return;
-  });
-  return run;
-};
-var toTimestamp = (value) => {
-  if (typeof value === "number" && Number.isFinite(value))
-    return value < 1000000000000 ? value * 1000 : value;
-  if (typeof value === "string") {
-    const parsed = Date.parse(value);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-  return null;
-};
-var toNumber = (value) => typeof value === "number" && Number.isFinite(value) ? value : typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value)) ? Number(value) : null;
-var parseUsage = (payload) => {
-  const windows = {};
-  const put = (key, percent, resetAt) => {
-    const p = toNumber(percent);
-    if (p !== null)
-      windows[key] = { percent: p, resetAt: toTimestamp(resetAt) };
-  };
-  if (Array.isArray(payload?.limits)) {
-    for (const limit of payload.limits) {
-      if (limit?.kind === "session")
-        put("5h", limit.percent, limit.resets_at);
-      if (limit?.kind === "weekly_all")
-        put("7d", limit.percent, limit.resets_at);
-    }
-  }
-  if (!windows["5h"] && payload?.five_hour)
-    put("5h", payload.five_hour.utilization, payload.five_hour.resets_at);
-  if (!windows["7d"] && payload?.seven_day)
-    put("7d", payload.seven_day.utilization, payload.seven_day.resets_at);
-  return windows;
-};
-var readAccessToken = async () => {
-  const dir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
-  let blob;
-  try {
-    blob = JSON.parse(await fs.readFile(path.join(dir, ".credentials.json"), "utf8"));
-  } catch {
-    throw new CodedError({ code: "claudeLogin" });
-  }
-  const oauth = blob?.claudeAiOauth;
-  if (!oauth?.accessToken)
-    throw new CodedError({ code: "claudeLogin" });
-  if (typeof oauth.expiresAt === "number" && oauth.expiresAt <= Date.now()) {
-    throw new CodedError({ code: "claudeExpired" });
-  }
-  return oauth.accessToken;
-};
-var takeSample = (force = false) => update(async () => {
-  const now = Date.now();
-  if (now < state.cooldownUntil)
-    return;
-  const spentSince = Object.values(state.usages).some((u) => u.at > state.lastSampleAt);
-  if (!force && now - state.lastSampleAt < (spentSince ? ACTIVE_SAMPLE_GAP_MS : IDLE_SAMPLE_GAP_MS))
-    return;
-  state.lastSampleAt = now;
-  try {
-    const response = await fetch(USAGE_URL, {
-      headers: { Authorization: `Bearer ${await readAccessToken()}`, "anthropic-beta": "oauth-2025-04-20" },
-      signal: AbortSignal.timeout(15000)
-    });
-    if (response.status === 429) {
-      const retry = Number(response.headers.get("retry-after")) * 1000;
-      const backoff = Math.min(RATE_LIMIT_COOLDOWN_MAX_MS, RATE_LIMIT_COOLDOWN_MS * 2 ** state.rateLimited);
-      state.cooldownUntil = now + Math.min(RATE_LIMIT_COOLDOWN_MAX_MS, Math.max(Number.isFinite(retry) ? retry : 0, backoff));
-      state.rateLimited += 1;
-      state.error = null;
-      return;
-    }
-    if (response.status === 401)
-      throw new CodedError({ code: "claudeExpired" });
-    if (!response.ok)
-      throw new CodedError({ code: "anthropicHttp", status: response.status });
-    const windows = parseUsage(await response.json());
-    if (Object.keys(windows).length === 0)
-      throw new CodedError({ code: "anthropicFormat" });
-    state.samples.push({ at: now, windows });
-    state.rateLimited = 0;
-    state.error = null;
-  } catch (error) {
-    state.error = toServiceError(error, "anthropicUnreachable");
-  }
-});
-var opencodeGet = async (route) => {
-  if (!opencodeUrl || !token)
-    throw new CodedError({ code: "opencodeDenied" });
-  const response = await fetch(`${opencodeUrl}${route}`, {
-    headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
-    signal: AbortSignal.timeout(15000)
-  });
-  if (response.status === 401 || response.status === 403)
-    throw new CodedError({ code: "opencodeDenied" });
-  if (!response.ok)
-    throw new CodedError({ code: "opencodeHttp", status: response.status });
-  return response.json();
-};
-var asList = (value) => Array.isArray(value) ? value : value?.items ?? value?.data ?? value?.messages ?? value?.sessions ?? [];
-var n = (value) => toNumber(value) ?? 0;
-var toUsage = (message) => {
-  const info = message?.info ?? message;
-  const role = info?.role ?? info?.type ?? message?.type;
-  const provider = info?.providerID ?? info?.model?.providerID;
-  const tokens = info?.tokens;
-  const at = toTimestamp(info?.time?.completed);
-  const id = info?.id ?? message?.id;
-  const model = info?.modelID ?? info?.model?.id;
-  if (role !== "assistant" || !CLAUDE_PROVIDERS.has(provider) || !tokens || at === null || typeof id !== "string")
-    return null;
-  return [id, {
-    at,
-    ...typeof model === "string" && model ? { model } : {},
-    input: n(tokens.input),
-    output: n(tokens.output),
-    reasoning: n(tokens.reasoning),
-    cacheRead: n(tokens.cache?.read),
-    cacheWrite: n(tokens.cache?.write)
-  }];
-};
-var recordSession = async (sessionId) => {
-  const ids = [sessionId];
-  try {
-    for (const child of asList(await opencodeGet(`/api/session?parentID=${encodeURIComponent(sessionId)}`))) {
-      if (typeof child?.id === "string")
-        ids.push(child.id);
-    }
-  } catch {}
-  const found = [];
-  for (const id of ids) {
-    for (const message of asList(await opencodeGet(`/api/session/${encodeURIComponent(id)}/message?limit=${MESSAGES_PER_READ}`))) {
-      const usage = toUsage(message);
-      if (usage)
-        found.push(usage);
-    }
-  }
-  await update(async () => {
-    for (const [id, usage] of found)
-      state.usages[id] = usage;
-    state.error = null;
-  });
-};
-var lastActiveRefresh = 0;
-var refreshActiveSessions = async () => {
-  if (Date.now() - lastActiveRefresh < ACTIVE_REFRESH_MS)
-    return;
-  lastActiveRefresh = Date.now();
-  const active = asList(await opencodeGet("/api/session/active"));
-  for (const session of active.slice(0, 8)) {
-    const id = session?.id ?? session?.sessionID;
-    if (typeof id === "string")
-      await recordSession(id);
-  }
-};
-var statusView = () => {
+// service/view.ts
+var buildStatusView = (state, now) => {
   const usages = Object.values(state.usages);
   const cycles = Object.fromEntries(WINDOW_KEYS.map((key) => [key, buildCycles(key, state.samples, usages, state.trackedSince)]));
   const recipe = learnRecipe(cycles["5h"]);
-  const now = Date.now();
   const windows = {};
   for (const key of WINDOW_KEYS) {
     const e = estimate(key, cycles[key], recipe);
     windows[key] = {
       estimate: e,
       timeline: buildTimeline(key, state.samples, usages, state.trackedSince, e.budget, now),
-      history: buildHistory(key, state.samples, usages, state.trackedSince, now)
+      history: buildHistory(key, state.samples, usages, state.trackedSince, cycles[key], now)
     };
   }
   return {
@@ -813,26 +928,92 @@ var statusView = () => {
     minPercent: MIN_PERCENT,
     minSpreadWindows: MIN_SPREAD_WINDOWS,
     lastReadingAt: state.samples.at(-1)?.at ?? null,
-    rateLimitedUntil: state.cooldownUntil > Date.now() ? state.cooldownUntil : null,
-    error: state.error
+    rateLimitedUntil: state.cooldownUntil > now ? state.cooldownUntil : null,
+    error: state.errors.quota ?? state.errors.tokens
   };
 };
+
+// service/main.ts
+var token = process.env.OPENCHAMBER_SERVICE_TOKEN;
+var ACTIVE_SAMPLE_GAP_MS = 3 * 60 * 1000 - 1e4;
+var IDLE_SAMPLE_GAP_MS = 30 * 60 * 1000;
+var ACTIVE_REFRESH_MS = 30 * 1000;
+var BODY_MAX_BYTES = 64 * 1024;
+var store = await createStore(path3.join(os2.homedir(), ".openchamber-token-budget", "state.json"));
+var shutDown = () => {
+  store.flush().finally(() => process.exit(0));
+};
+process.once("SIGTERM", shutDown);
+process.once("SIGINT", shutDown);
+process.on("beforeExit", () => {
+  store.flush();
+});
+var takeSample = () => store.update(async (state) => {
+  const now = Date.now();
+  if (now < state.cooldownUntil)
+    return;
+  const spentSince = Object.values(state.usages).some((u) => u.at > state.lastSampleAt);
+  if (now - state.lastSampleAt < (spentSince ? ACTIVE_SAMPLE_GAP_MS : IDLE_SAMPLE_GAP_MS))
+    return;
+  state.lastSampleAt = now;
+  try {
+    const reading = await fetchUsage();
+    if (reading.refused) {
+      state.cooldownUntil = now + nextCooldown(state.rateLimited, reading.retryAfter);
+      state.rateLimited += 1;
+      state.errors.quota = null;
+      return;
+    }
+    state.samples.push({ at: now, windows: reading.windows });
+    state.rateLimited = 0;
+    state.errors.quota = null;
+  } catch (error) {
+    state.errors.quota = toServiceError(error, "anthropicUnreachable");
+  }
+});
+var recordTokenError = (error) => store.update((state) => {
+  state.errors.tokens = toServiceError(error, "unknown");
+});
+var recordSession = async (sessionId) => {
+  const found = await readSessionUsages(sessionId);
+  await store.update((state) => {
+    for (const [id, usage] of found)
+      state.usages[id] = usage;
+    state.errors.tokens = null;
+  });
+};
+var lastActiveRefresh = 0;
+var activeRefresh = null;
+var refreshActiveSessions = () => {
+  if (activeRefresh)
+    return activeRefresh;
+  if (Date.now() - lastActiveRefresh < ACTIVE_REFRESH_MS)
+    return Promise.resolve();
+  lastActiveRefresh = Date.now();
+  activeRefresh = (async () => {
+    const ids = await readActiveSessionIds();
+    if (ids.length === 0)
+      await store.update((state) => {
+        state.errors.tokens = null;
+      });
+    for (const id of ids)
+      await recordSession(id);
+  })().catch(recordTokenError).finally(() => {
+    activeRefresh = null;
+  });
+  return activeRefresh;
+};
+var followRunningSessions = () => refreshActiveSessions().then(() => takeSample()).catch(() => {
+  return;
+});
 var route = async (method, urlPath, body) => {
   if (urlPath === "/status") {
-    refreshActiveSessions().catch(() => {
-      return;
-    }).then(() => takeSample()).catch(() => {
-      return;
-    });
-    return statusView();
+    followRunningSessions();
+    return buildStatusView(store.state(), Date.now());
   }
   if (urlPath === SERVICE_SCHEDULE_PATH) {
     setImmediate(() => {
-      refreshActiveSessions().catch(() => {
-        return;
-      }).then(() => takeSample()).catch(() => {
-        return;
-      });
+      followRunningSessions();
     });
     return { ok: true };
   }
@@ -841,15 +1022,16 @@ var route = async (method, urlPath, body) => {
     if (!request)
       return null;
     setImmediate(() => {
-      recordSession(request.event.session.id).catch((error) => update(async () => {
-        state.error = toServiceError(error, "unknown");
-      })).then(() => takeSample()).catch(() => {
+      recordSession(request.event.session.id).catch(recordTokenError).then(() => takeSample()).catch(() => {
         return;
       });
     });
     return { ok: true };
   }
   return null;
+};
+var send = (res, status, answer = {}) => {
+  res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(answer));
 };
 http.createServer((req, res) => {
   if (!token || req.headers.authorization !== `Bearer ${token}`) {
@@ -858,20 +1040,37 @@ http.createServer((req, res) => {
   }
   const urlPath = new URL(req.url ?? "/", "http://x").pathname;
   if (urlPath === "/health") {
-    res.writeHead(200, { "Content-Type": "application/json" }).end("{}");
+    send(res, 200);
     return;
   }
-  let body = "";
+  const tooLarge = () => {
+    res.writeHead(413, { Connection: "close" }).end("{}");
+  };
+  if (Number(req.headers["content-length"]) > BODY_MAX_BYTES) {
+    tooLarge();
+    req.resume();
+    return;
+  }
+  const chunks = [];
+  let size = 0;
   req.on("data", (chunk) => {
-    body += chunk;
+    size += chunk.length;
+    if (size > BODY_MAX_BYTES) {
+      if (!res.headersSent)
+        tooLarge();
+      return;
+    }
+    chunks.push(chunk);
   });
   req.on("end", () => {
-    route(req.method ?? "GET", urlPath, body).then((answer) => {
+    if (size > BODY_MAX_BYTES)
+      return;
+    route(req.method ?? "GET", urlPath, Buffer.concat(chunks).toString("utf8")).then((answer) => {
       if (answer === null && urlPath === SESSION_EVENTS_PATH) {
         res.writeHead(400).end("{}");
         return;
       }
-      res.writeHead(answer ? 200 : 404, { "Content-Type": "application/json" }).end(JSON.stringify(answer ?? {}));
+      send(res, answer ? 200 : 404, answer ?? {});
     }, () => {
       res.writeHead(500).end("{}");
     });

@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { buildHistory, HISTORY_MAX } from '../service/history.ts';
-import type { Sample, Usage } from '../service/learn.ts';
+import { buildCycles } from '../service/cycles.ts';
+import type { Sample, Usage } from '../service/model.ts';
 
 const H = 3600_000;
 const usage = (at: number, cacheRead: number): Usage => ({ at, input: 0, output: 0, reasoning: 0, cacheRead, cacheWrite: 0 });
@@ -14,7 +15,7 @@ test('one entry per window: tokens used, last quota reading and the budget timed
     sample(6 * H, 1, secondReset),
   ];
   const usages = [usage(0.75 * H, 100_000), usage(1.5 * H, 500_000), usage(7 * H, 50_000)];
-  const history = buildHistory('5h', samples, usages, 0, 8 * H);
+  const history = buildHistory('5h', samples, usages, 0, buildCycles('5h', samples, usages, 0), 8 * H);
   expect(history).toHaveLength(2);
   const [past, current] = history;
   expect(past!.current).toBe(false);
@@ -32,7 +33,8 @@ test('one entry per window: tokens used, last quota reading and the budget timed
 test('keeps the last windows only, and flags a window tracked late', () => {
   const samples = Array.from({ length: HISTORY_MAX + 3 }, (_, i) => sample(i * 5 * H + H, 1, (i + 1) * 5 * H));
   // Tracking begins half an hour into the fourth window, before its reading.
-  const history = buildHistory('5h', samples, [], 3 * 5 * H + 0.5 * H, 100 * 5 * H);
+  const trackedSince = 3 * 5 * H + 0.5 * H;
+  const history = buildHistory('5h', samples, [], trackedSince, buildCycles('5h', samples, [], trackedSince), 100 * 5 * H);
   expect(history).toHaveLength(HISTORY_MAX);
   expect(history[0]!.partial).toBe(true);
   expect(history[1]!.partial).toBe(false);

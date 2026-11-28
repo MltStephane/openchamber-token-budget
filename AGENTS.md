@@ -29,11 +29,11 @@ Every manual reading counts against Anthropic's rate limit on the usage endpoint
 
 ## Conventions
 
-1. **Read-only.** The service reads the quota, OpenCode sessions and the Claude Code login. It writes only `~/.openchamber-token-budget/state.json` (readings and token counts, 60 days), never inside the package: a write there reloads the extension.
+1. **Read-only.** The service reads the quota, OpenCode sessions and the Claude Code login. It writes only `~/.openchamber-token-budget/state.json` (readings and token counts, 60 days), never inside the package: a write there reloads the extension. Writes are coalesced (at most one every 2 s, atomic, flushed on exit); a file that cannot be read or parsed is renamed `state.json.corrupt-<timestamp>`, never overwritten.
 2. **Credentials.** The Claude access token is read from `~/.claude/.credentials.json` (or `$CLAUDE_CONFIG_DIR`), never refreshed, never written, never logged, sent only to `https://api.anthropic.com/api/oauth/usage`, never returned to the page.
 3. **Conversation content is not kept.** From OpenCode messages, keep only token counts, model, provider and completion time.
 4. **Quiet.** Respect Anthropic's 429: back off 5 min, doubling per refusal in a row, capped at 1 h. Never read the quota faster than `ACTIVE_SAMPLE_GAP_MS`. The page reloads at most once a minute, only while the section is open.
-5. **Pure modules.** `service/learn.ts`, `service/estimate.ts`, `service/timeline.ts` and `service/history.ts` do no I/O and are tested with simulated windows whose true costs are known. A change to the method comes with a test that recovers a known truth.
+5. **Pure modules.** `service/model.ts`, `service/cycles.ts`, `service/ridge.ts`, `service/recipe.ts`, `service/estimate.ts`, `service/timeline.ts`, `service/history.ts` and `service/view.ts` do no I/O and are tested with simulated windows whose true costs are known. A change to the method comes with a test that recovers a known truth.
 6. **Honest numbers.** Every budget shows its margin; with fewer than `MIN_SPREAD_WINDOWS` windows it is a first estimate, without one. Never show a figure the data does not support.
 7. **Errors are codes.** The service returns `ServiceError` codes; the page words them. Never a 500 for an expected failure.
 8. **Text.** All visible text goes through `t()` (`status/i18n.ts`); every key exists in English and French with the same placeholders (tested). No em dash. Numbers and units joined by no-break spaces.

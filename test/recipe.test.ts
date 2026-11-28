@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test';
-import { buildCycles, learnRecipe, type Sample, type Usage } from '../service/learn.ts';
+import { buildCycles } from '../service/cycles.ts';
+import type { Sample, Usage } from '../service/model.ts';
+import { learnRecipe } from '../service/recipe.ts';
 import { estimate } from '../service/estimate.ts';
 
 // Deterministic pseudo-random numbers.
