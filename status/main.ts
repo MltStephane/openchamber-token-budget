@@ -124,6 +124,7 @@ const draw = () => {
 
   if (!view || !provider) {
     if (failure) mounted.push(mountEmpty(chartSlot, { title: t('load.title'), body: failureText(), action: { label: t('common.retry'), onClick: () => { void load(); } } }));
+    else if (view) mounted.push(mountEmpty(chartSlot, { title: t('none.title'), body: t('none.body') }));
     drawFacts(facts, null);
     return;
   }

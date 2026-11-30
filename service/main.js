@@ -379,6 +379,7 @@ var claudeProvider = {
   opencodeProviderIds: new Set(["claude-agent", "anthropic", "claude-code"]),
   priceWeights: { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 },
   knownWindowsMs: [SESSION_MS, WEEK_MS],
+  missingLoginCode: "claudeLogin",
   read: readUsage
 };
 
@@ -415,6 +416,7 @@ var createCodexProvider = (credentials, now = Date.now) => ({
   opencodeProviderIds: new Set(["openai"]),
   priceWeights: { input: 1, output: 5, cacheRead: 0.05, cacheWrite: 1.25 },
   knownWindowsMs: [],
+  missingLoginCode: "codexLogin",
   read: async () => {
     const credential = await credentials.read();
     if (!credential)
@@ -1236,10 +1238,11 @@ var buildProviderView = (profile, slot, allUsages, trackedSince, now) => {
     error: slot.error
   };
 };
+var isListed = (profile, slot) => slot.error?.code !== profile.missingLoginCode && (profile.knownWindowsMs.length > 0 || slot.samples.length > 0);
 var buildStatusView = (state, now, providers = PROVIDERS) => {
   const usages = Object.values(state.usages);
   return {
-    providers: providers.filter((profile) => profile.knownWindowsMs.length > 0 || state.providers[profile.id].samples.length > 0).map((profile) => buildProviderView(profile, state.providers[profile.id], usages, state.trackedSince, now)),
+    providers: providers.filter((profile) => isListed(profile, state.providers[profile.id])).map((profile) => buildProviderView(profile, state.providers[profile.id], usages, state.trackedSince, now)),
     tokensError: state.errors.tokens
   };
 };

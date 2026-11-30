@@ -41,6 +41,7 @@ export const createCodexProvider = (credentials: CredentialSource, now: () => nu
   // OpenAI list-price ratios to base input (GPT-6.x, standard tier). Reasoning is billed as output.
   priceWeights: { input: 1, output: 5, cacheRead: 0.05, cacheWrite: 1.25 },
   knownWindowsMs: [],
+  missingLoginCode: 'codexLogin',
   read: async (): Promise<UsageReading> => {
     const credential = await credentials.read();
     if (!credential) throw new CodedError({ code: 'codexLogin' });
