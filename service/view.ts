@@ -43,12 +43,16 @@ const buildProviderView = (profile: ProviderProfile, slot: ProviderState, allUsa
   };
 };
 
-/** A provider with windows of its own is always listed; another one once it has a reading, so a missing login stays silent. */
+/** Listed only while its login is found; then always if it has windows of its own, else once it has a reading. */
+const isListed = (profile: ProviderProfile, slot: ProviderState) =>
+  slot.error?.code !== profile.missingLoginCode && (profile.knownWindowsMs.length > 0 || slot.samples.length > 0);
+
+/** A provider without a login is left out, past readings included: a subscription the user is not signed in to stays silent. */
 export const buildStatusView = (state: State, now: number, providers: readonly ProviderProfile[] = PROVIDERS): StatusView => {
   const usages = Object.values(state.usages);
   return {
     providers: providers
-      .filter((profile) => profile.knownWindowsMs.length > 0 || state.providers[profile.id].samples.length > 0)
+      .filter((profile) => isListed(profile, state.providers[profile.id]))
       .map((profile) => buildProviderView(profile, state.providers[profile.id], usages, state.trackedSince, now)),
     tokensError: state.errors.tokens,
   };

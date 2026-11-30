@@ -73,6 +73,20 @@ test('Codex is listed once it has a reading; until then its errors stay silent',
   expect(view.providers[0]!.windows[0]!.timeline!.points.at(-1)!.tokens).toBe(20 * 20_002);
 });
 
+test('a provider whose login is missing is not listed, past readings included; another error keeps it', () => {
+  const state = simulated();
+  state.providers.codex.samples.push({ at: START, windows: { '5h': { percent: 12, resetAt: START + 4 * H, windowMs: 5 * H } } });
+  state.providers.codex.error = { code: 'codexLogin' };
+  expect(buildStatusView(state, START).providers.map((p) => p.id)).toEqual(['claude']);
+
+  state.providers.claude.error = { code: 'claudeLogin' };
+  expect(buildStatusView(state, START).providers).toEqual([]);
+
+  state.providers.claude.error = { code: 'claudeExpired' };
+  state.providers.codex.error = { code: 'quotaHttp', status: 503 };
+  expect(buildStatusView(state, START).providers.map((p) => p.id)).toEqual(['claude', 'codex']);
+});
+
 test('a provider error stays with its provider; the token error is shared', () => {
   const state = simulated();
   state.providers.claude.error = { code: 'quotaHttp', status: 503 };

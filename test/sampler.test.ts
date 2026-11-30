@@ -12,7 +12,7 @@ const MIN = 60_000;
 const memoryStore = (state: State): Store => ({ state: () => state, update: async (change) => { await change(state); }, flush: async () => undefined });
 
 const fakeProvider = (id: QuotaProvider['id'], read: () => Promise<UsageReading>): QuotaProvider => ({
-  id, opencodeProviderIds: new Set(), priceWeights: { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 }, knownWindowsMs: [], read,
+  id, opencodeProviderIds: new Set(), priceWeights: { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 }, knownWindowsMs: [], missingLoginCode: `${id}Login`, read,
 });
 const usage = (at: number, provider: Usage['provider']): Usage => ({ at, provider, input: 1, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0 });
 

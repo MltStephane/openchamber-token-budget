@@ -63,5 +63,6 @@ export const claudeProvider: QuotaProvider = {
   // Anthropic list-price ratios to base input. Reasoning is billed as output.
   priceWeights: { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 },
   knownWindowsMs: [SESSION_MS, WEEK_MS],
+  missingLoginCode: 'claudeLogin',
   read: readUsage,
 };

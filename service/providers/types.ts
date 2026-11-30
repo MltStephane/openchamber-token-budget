@@ -1,4 +1,5 @@
 // What every quota source provides. Pure: no I/O.
+import type { ErrorCode } from '../contract.ts';
 import type { SampleWindows, Totals } from '../model.ts';
 
 export const PROVIDER_IDS = ['claude', 'codex'] as const;
@@ -15,6 +16,8 @@ export type ProviderProfile = {
   priceWeights: Totals;
   /** Windows shown before the first reading; a provider without any is listed only once it has a reading. */
   knownWindowsMs: readonly number[];
+  /** The error a reading fails with when no login is found: the provider is then not listed at all. */
+  missingLoginCode: ErrorCode;
 };
 
 /** One subscription quota and how to read it (Strategy). A reading throws a `CodedError`, or a bare error when the request itself failed. */
