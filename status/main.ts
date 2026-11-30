@@ -5,7 +5,7 @@ import type { WindowKey } from '../service/model.ts';
 import { PROVIDER_IDS, type ProviderId } from '../service/providers/types.ts';
 import { chartWidth } from './chart-kit.ts';
 import { chevron, dot, el, line } from './dom.ts';
-import { drawFacts, errorPercent } from './facts.ts';
+import { drawFacts } from './facts.ts';
 import { drawHistoryChart } from './history-chart.ts';
 import { formatClock, formatDuration, formatPercent, formatTokens, formatWhen, formatWindowTab, setLocale, t, type Locale, type MessageKey } from './i18n.ts';
 import { COLORS, quotaColor } from './palette.ts';
@@ -43,10 +43,9 @@ const providerSlot = el('div', 'providers');
 const bannerSlot = el('div', 'banner');
 const head = el('div', 'head');
 const tabsSlot = el('div');
-const resetText = el('span', 'reset');
 /** The History tab's picker over the provider's windows, on the tabs' line. */
 const pickerSlot = el('div');
-head.append(tabsSlot, resetText, pickerSlot);
+head.append(tabsSlot, pickerSlot);
 const kpis = el('div');
 const chartSlot = el('div', 'chart');
 const pace = el('p', 'note');
@@ -116,7 +115,7 @@ const draw = () => {
   for (const m of mounted) m.dispose();
   mounted = [];
   for (const node of [bannerSlot, kpis, chartSlot, pickerSlot]) node.replaceChildren();
-  for (const node of [pace, notes, resetText]) node.textContent = '';
+  for (const node of [pace, notes]) node.textContent = '';
   summaryText.textContent = t('details.summary');
   const provider = view ? selectProvider(view) : null;
   drawTabs(view, provider);
@@ -139,7 +138,7 @@ const draw = () => {
 };
 
 const drawWindow = (current: ProviderView, window: WindowView, chartHadFocus: boolean) => {
-  const { estimate, timeline } = window;
+  const { timeline } = window;
   if (!timeline) {
     mounted.push(mountEmpty(chartSlot, { title: t('empty.title'), body: t('empty.body') }));
     return;
@@ -147,16 +146,12 @@ const drawWindow = (current: ProviderView, window: WindowView, chartHadFocus: bo
 
   const now = timeline.now;
   const last = timeline.points.at(-1)!;
-  resetText.textContent = t('reset', { time: formatWhen(timeline.resetAt, now), duration: formatDuration(timeline.resetAt - now) });
 
   kpis.append(
     line(t('kpi.used'), t('kpi.used.value', { tokens: formatTokens(last.tokens) }), timeline.partial ? t('kpi.used.partial') : '', COLORS.tokens),
     last.available === null
       ? line(t('kpi.left'), t('kpi.left.pending'), '', COLORS.left)
-      : line(t('kpi.left'), t('kpi.left.value', { tokens: formatTokens(last.available) }),
-        estimate.provisional
-          ? t('kpi.left.subProvisional', { budget: formatTokens(estimate.budget!) })
-          : t('kpi.left.sub', { budget: formatTokens(estimate.budget!), error: errorPercent(estimate.uncertainty) }), COLORS.left),
+      : line(t('kpi.left'), t('kpi.left.value', { tokens: formatTokens(last.available) }), '', COLORS.left),
     line(t('kpi.quota'), formatPercent(last.percent),
       timeline.pace ? t('kpi.quota.sub', { percent: formatPercent(timeline.pace.projectedAtReset) }) : '', quotaColor(last.percent)),
   );
