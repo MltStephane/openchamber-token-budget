@@ -1,11 +1,9 @@
-// Learns how much each kind of token weighs in Claude's usage percent.
-// Pure: no I/O, so it can be tested on its own.
+// Learns how much each kind of token weighs in a subscription's usage percent, starting from the
+// provider's list-price ratios. Pure: no I/O, so it can be tested on its own.
 import type { Cycle } from './cycles.ts';
 import { TYPES, type TokenType, type Totals } from './model.ts';
 import { confidenceOf, fitTowardOne } from './ridge.ts';
 
-/** Anthropic list-price ratios to base input, the starting recipe. Reasoning is billed as output. */
-export const PRICE_WEIGHTS: Totals = { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 };
 /**
  * Weights are given per output token: output is plentiful in every window, so it is always measured.
  * Input is not (a handful of tokens per step) and would make a shaky reference.
@@ -33,7 +31,7 @@ export const MIN_CYCLES = 5;
 export const MIN_TOTAL_PERCENT = 10;
 // Few windows are enough: the ridge prior holds a model factor near 1 until the data pulls it away.
 export const MIN_MODEL_CYCLES = 3;
-/** Floor of a window's variance, in percent²: what the recipe cannot capture (timing, rounding on Anthropic's side). */
+/** Floor of a window's variance, in percent²: what the recipe cannot capture (timing, rounding on the provider's side). */
 const MIN_VARIANCE = 0.05;
 /** How strongly the price ratios hold, in units of well measured cycles. */
 const PRIOR_STRENGTH = 20;
@@ -53,9 +51,10 @@ export const weightedTokens = (cycle: Cycle, recipe: Pick<Recipe, 'weights' | 'm
   return sum;
 };
 
-export const priceRecipe = (cyclesUsed = 0, cyclesExcluded = 0): Recipe => ({
+/** `prices`: the provider's list-price ratios to base input. */
+export const priceRecipe = (prices: Totals, cyclesUsed = 0, cyclesExcluded = 0): Recipe => ({
   source: 'prices',
-  weights: relativeToReference(PRICE_WEIGHTS),
+  weights: relativeToReference(prices),
   confidence: zero(),
   modelFactors: {},
   cyclesUsed,
@@ -65,20 +64,20 @@ export const priceRecipe = (cyclesUsed = 0, cyclesExcluded = 0): Recipe => ({
 /** Variance of a window's percent gain, in percent², from where its ticks may sit. */
 export const varianceOf = (c: Cycle) => (c.raw > 0 ? (c.delta * c.rawError / c.raw) ** 2 : 0) + MIN_VARIANCE;
 
-const fit = (cycles: Cycle[], excluded: number): Recipe => {
-  const priceTotal = cycles.reduce((sum, c) => sum + weightedTokens(c, { weights: PRICE_WEIGHTS, modelFactors: {} }), 0);
+const fit = (cycles: Cycle[], prices: Totals, excluded: number): Recipe => {
+  const priceTotal = cycles.reduce((sum, c) => sum + weightedTokens(c, { weights: prices, modelFactors: {} }), 0);
   const percentTotal = cycles.reduce((sum, c) => sum + c.delta, 0);
-  if (priceTotal <= 0) return priceRecipe(cycles.length, excluded);
+  if (priceTotal <= 0) return priceRecipe(prices, cycles.length, excluded);
   // Percent per price-weighted token, from all cycles pooled: the scale the prior starts from.
   const scale = percentTotal / priceTotal;
   const variances = cycles.map(varianceOf);
-  const prior = TYPES.map((t) => scale * PRICE_WEIGHTS[t]);
+  const prior = TYPES.map((t) => scale * prices[t]);
 
   const modelVolume = new Map<string, { weighted: number; cycles: number }>();
   for (const c of cycles) {
     for (const [model, totals] of Object.entries(c.byModel)) {
       const entry = modelVolume.get(model) ?? { weighted: 0, cycles: 0 };
-      entry.weighted += TYPES.reduce((s, t) => s + PRICE_WEIGHTS[t] * totals[t], 0);
+      entry.weighted += TYPES.reduce((s, t) => s + prices[t] * totals[t], 0);
       entry.cycles += 1;
       modelVolume.set(model, entry);
     }
@@ -111,25 +110,25 @@ const fit = (cycles: Cycle[], excluded: number): Recipe => {
   const reference = TYPES.indexOf(REFERENCE);
   u[reference] = Math.max(0.05, u[reference]!);
   const weights = zero();
-  TYPES.forEach((t, k) => { weights[t] = PRICE_WEIGHTS[t] * u[k]!; });
+  TYPES.forEach((t, k) => { weights[t] = prices[t] * u[k]!; });
   const confidence = zero();
   confidenceOf(typeFeatures, variances, PRIOR_STRENGTH).forEach((value, k) => { confidence[TYPES[k]!] = value; });
   return { source: 'learned', weights: relativeToReference(weights), confidence, modelFactors: factors, cyclesUsed: cycles.length, cyclesExcluded: excluded };
 };
 
-/** Learns the recipe from the 5 h windows, or keeps the price ratios while too little was measured. */
-export const learnRecipe = (cycles: Cycle[]): Recipe => {
+/** Learns the recipe from a provider's shortest windows, or keeps its price ratios while too little was measured. */
+export const learnRecipe = (cycles: Cycle[], prices: Totals): Recipe => {
   // A window that gained percent with no token seen was spent outside OpenChamber.
   const usable = cycles.filter((c) => !(c.raw === 0 && c.delta >= 1));
   let excluded = cycles.length - usable.length;
   const enough = (list: Cycle[]) => list.length >= MIN_CYCLES && list.reduce((s, c) => s + c.delta, 0) >= MIN_TOTAL_PERCENT;
-  if (!enough(usable)) return priceRecipe(usable.length, excluded);
+  if (!enough(usable)) return priceRecipe(prices, usable.length, excluded);
 
-  const first = fit(usable, excluded);
+  const first = fit(usable, prices, excluded);
   // Drop windows the recipe cannot explain (usage elsewhere, a missed reading), then fit again.
   const percentPerWeighted = usable.reduce((s, c) => s + c.delta, 0) / usable.reduce((s, c) => s + weightedTokens(c, first), 0);
   const kept = usable.filter((c) => Math.abs(c.delta - percentPerWeighted * weightedTokens(c, first)) <= OUTLIER_POINTS + OUTLIER_SIGMAS * Math.sqrt(varianceOf(c)));
   if (kept.length === usable.length) return first;
   excluded += usable.length - kept.length;
-  return enough(kept) ? fit(kept, excluded) : priceRecipe(kept.length, excluded);
+  return enough(kept) ? fit(kept, prices, excluded) : priceRecipe(prices, kept.length, excluded);
 };

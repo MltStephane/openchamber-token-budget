@@ -2,18 +2,27 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ERROR_CODES, type ServiceError } from './contract.ts';
-import { WINDOW_KEYS, type Sample, type Usage } from './model.ts';
+import { windowKeyOf, windowMsOfKey, type Sample, type Usage } from './model.ts';
+import { PROVIDER_IDS, type ProviderId } from './providers/types.ts';
+
+/** One quota's readings and how its usage endpoint behaves, apart from the others'. */
+export type ProviderState = {
+  samples: Sample[];
+  lastSampleAt: number;
+  cooldownUntil: number;
+  /** Refusals in a row from the provider's usage endpoint. */
+  rateLimited: number;
+  error: ServiceError | null;
+};
 
 export type State = {
   trackedSince: number;
-  samples: Sample[];
+  /** Token counts of every provider, each tagged with its own. */
   usages: Record<string, Usage>;
-  lastSampleAt: number;
-  cooldownUntil: number;
-  /** Refusals in a row from Anthropic's usage endpoint. */
-  rateLimited: number;
-  /** One slot per source, so a success of one never hides a failure of the other. */
-  errors: { quota: ServiceError | null; tokens: ServiceError | null };
+  /** One slot per provider, so a refusal or a failure of one never touches another. */
+  providers: Record<ProviderId, ProviderState>;
+  /** Reading token counts from OpenCode, shared by every provider. */
+  errors: { tokens: ServiceError | null };
 };
 
 // Learning the recipe needs many 5 h windows.
@@ -21,33 +30,44 @@ const KEEP_MS = 60 * 24 * 60 * 60 * 1000;
 /** Readings and token counts come in bursts: one write every 2 s at most. */
 const SAVE_GAP_MS = 2000;
 
+export const freshProviderState = (): ProviderState => ({ samples: [], lastSampleAt: 0, cooldownUntil: 0, rateLimited: 0, error: null });
+
 const freshState = (now: number): State => ({
-  trackedSince: now, samples: [], usages: {}, lastSampleAt: 0, cooldownUntil: 0, rateLimited: 0, errors: { quota: null, tokens: null },
+  trackedSince: now,
+  usages: {},
+  providers: Object.fromEntries(PROVIDER_IDS.map((id) => [id, freshProviderState()])) as Record<ProviderId, ProviderState>,
+  errors: { tokens: null },
 });
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 const numberOr = (value: unknown, fallback: number) => (isFiniteNumber(value) ? value : fallback);
+const isProviderId = (value: unknown): value is ProviderId => (PROVIDER_IDS as readonly unknown[]).includes(value);
 
+/** Before 2.0 a window had no length: its key (`5h`, `7d`) gave it. */
 const toSample = (raw: unknown): Sample | null => {
   if (!isRecord(raw) || !isFiniteNumber(raw.at) || !isRecord(raw.windows)) return null;
   const windows: Sample['windows'] = {};
-  for (const key of WINDOW_KEYS) {
-    const window = raw.windows[key];
+  for (const [key, window] of Object.entries(raw.windows)) {
     if (!isRecord(window) || !isFiniteNumber(window.percent)) continue;
     if (window.resetAt !== null && !isFiniteNumber(window.resetAt)) continue;
-    windows[key] = { percent: window.percent, resetAt: window.resetAt };
+    const windowMs = isFiniteNumber(window.windowMs) && window.windowMs > 0 ? window.windowMs : windowMsOfKey(key);
+    if (windowMs === null) continue;
+    windows[windowKeyOf(windowMs)] = { percent: window.percent, resetAt: window.resetAt, windowMs };
   }
   return Object.keys(windows).length > 0 ? { at: raw.at, windows } : null;
 };
 
+/** Before 2.0 every token count was Claude's. */
 const toUsage = (raw: unknown): Usage | null => {
   if (!isRecord(raw)) return null;
   const { at, model, input, output, reasoning, cacheRead, cacheWrite } = raw;
   if (![at, input, output, reasoning, cacheRead, cacheWrite].every(isFiniteNumber)) return null;
   if (model !== undefined && typeof model !== 'string') return null;
+  if (raw.provider !== undefined && !isProviderId(raw.provider)) return null;
   return {
     at: at as number,
+    provider: isProviderId(raw.provider) ? raw.provider : 'claude',
     ...(model ? { model } : {}),
     input: input as number, output: output as number, reasoning: reasoning as number, cacheRead: cacheRead as number, cacheWrite: cacheWrite as number,
   };
@@ -58,22 +78,38 @@ const toServiceError = (raw: unknown): ServiceError | null => {
   return { code: raw.code as ServiceError['code'], ...(isFiniteNumber(raw.status) ? { status: raw.status } : {}) };
 };
 
+const toProviderState = (raw: Record<string, unknown>, error: unknown): ProviderState => {
+  const slot = freshProviderState();
+  slot.lastSampleAt = numberOr(raw.lastSampleAt, 0);
+  slot.cooldownUntil = numberOr(raw.cooldownUntil, 0);
+  slot.rateLimited = Math.max(0, numberOr(raw.rateLimited, 0));
+  if (Array.isArray(raw.samples)) {
+    for (const entry of raw.samples) {
+      const sample = toSample(entry);
+      if (sample) slot.samples.push(sample);
+    }
+  }
+  slot.error = toServiceError(error);
+  return slot;
+};
+
 /**
  * A saved state as far as it can be trusted: malformed readings and token counts are dropped, the
- * rest is kept. The single `error` of earlier versions (text before 1.4, one slot until 1.9) is ignored.
+ * rest is kept. A state from before 2.0 (one quota, at the top level, `errors.quota`) is Claude's.
+ * The single `error` of earlier versions (text before 1.4, one slot until 1.9) is ignored, and so
+ * are error codes that no longer exist.
  */
 export const sanitizeState = (raw: unknown, now = Date.now()): State => {
   const state = freshState(now);
   if (!isRecord(raw)) return state;
   state.trackedSince = numberOr(raw.trackedSince, now);
-  state.lastSampleAt = numberOr(raw.lastSampleAt, 0);
-  state.cooldownUntil = numberOr(raw.cooldownUntil, 0);
-  state.rateLimited = Math.max(0, numberOr(raw.rateLimited, 0));
-  if (Array.isArray(raw.samples)) {
-    for (const entry of raw.samples) {
-      const sample = toSample(entry);
-      if (sample) state.samples.push(sample);
+  if (isRecord(raw.providers)) {
+    for (const id of PROVIDER_IDS) {
+      const slot = raw.providers[id];
+      if (isRecord(slot)) state.providers[id] = toProviderState(slot, slot.error);
     }
+  } else {
+    state.providers.claude = toProviderState(raw, isRecord(raw.errors) ? raw.errors.quota : null);
   }
   if (isRecord(raw.usages)) {
     for (const [id, entry] of Object.entries(raw.usages)) {
@@ -81,7 +117,7 @@ export const sanitizeState = (raw: unknown, now = Date.now()): State => {
       if (usage) state.usages[id] = usage;
     }
   }
-  if (isRecord(raw.errors)) state.errors = { quota: toServiceError(raw.errors.quota), tokens: toServiceError(raw.errors.tokens) };
+  if (isRecord(raw.errors)) state.errors = { tokens: toServiceError(raw.errors.tokens) };
   return state;
 };
 
@@ -147,7 +183,7 @@ export const createStore = async (filePath: string): Promise<Store> => {
       const run = queue.then(async () => {
         await change(state);
         const cutoff = Date.now() - KEEP_MS;
-        state.samples = state.samples.filter((s) => s.at >= cutoff);
+        for (const slot of Object.values(state.providers)) slot.samples = slot.samples.filter((s) => s.at >= cutoff);
         for (const [id, u] of Object.entries(state.usages)) if (u.at < cutoff) delete state.usages[id];
         scheduleSave();
       });

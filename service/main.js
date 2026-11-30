@@ -1,7 +1,7 @@
 // service/main.ts
 import http from "node:http";
-import os2 from "node:os";
-import path3 from "node:path";
+import os3 from "node:os";
+import path4 from "node:path";
 // node_modules/@openchamber/sdk/dist/scrollbar-style.js
 var GUEST_SCROLLING_ATTRIBUTE = "data-oc-scrolling";
 var GUEST_SCROLLBAR_CSS = `
@@ -228,17 +228,56 @@ var CONTROL_ACTIONS = new Set(BROWSER_CONTROL_ACTIONS);
 var SOURCE_CONTROL_PROVIDER_IDLE_MS = 10 * 60000;
 var NOTIFICATIONS_PROVIDER_IDLE_MS = 10 * 60000;
 var TRACKER_PROVIDER_IDLE_MS = 10 * 60000;
+var QUOTA_PROVIDER_PATH = "/quota";
+var QUOTA_PROVIDER_WIRE_VERSION = 1;
+var QUOTA_PROVIDER_METHODS = ["usage.read"];
 var QUOTA_PROVIDER_IDLE_MS = 10 * 60000;
+var isQuotaProviderMethod = (value) => QUOTA_PROVIDER_METHODS.some((method) => method === value);
+var readQuotaProviderRequest = (body) => {
+  let wire;
+  try {
+    const parsed = JSON.parse(body);
+    if (Object(parsed) !== parsed || parsed === null)
+      return null;
+    wire = parsed;
+  } catch {
+    return null;
+  }
+  const { v, requestId, method, provider, input } = wire;
+  if (v !== QUOTA_PROVIDER_WIRE_VERSION)
+    return null;
+  if (String(requestId) !== requestId || requestId.length === 0)
+    return null;
+  if (String(provider) !== provider || provider.length === 0)
+    return null;
+  if (String(method) !== method || !isQuotaProviderMethod(method))
+    return null;
+  if (Object(input) !== input || input === null || input === undefined || Array.isArray(input))
+    return null;
+  const { credentials } = input;
+  if (Object(credentials) !== credentials || credentials === null || Array.isArray(credentials))
+    return null;
+  if (Object.values(Object(credentials)).some((credential) => Object(credential) !== credential || credential === null || Array.isArray(credential)))
+    return null;
+  return { v: QUOTA_PROVIDER_WIRE_VERSION, requestId, method, provider, input: { credentials } };
+};
 // node_modules/@openchamber/sdk/dist/service-surface.js
 var SURFACE_CONTROLLERS = ["none", "agent", "user"];
 var CONTROLLERS = new Set(SURFACE_CONTROLLERS);
-// service/anthropic.ts
-import fs from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
-
 // service/contract.ts
-var ERROR_CODES = ["claudeLogin", "claudeExpired", "anthropicHttp", "anthropicFormat", "anthropicUnreachable", "opencodeDenied", "opencodeHttp", "unknown"];
+var ERROR_CODES = [
+  "claudeLogin",
+  "claudeExpired",
+  "codexLogin",
+  "codexExpired",
+  "codexUnsupported",
+  "quotaHttp",
+  "quotaFormat",
+  "quotaUnreachable",
+  "opencodeDenied",
+  "opencodeHttp",
+  "unknown"
+];
 
 class CodedError extends Error {
   detail;
@@ -250,10 +289,17 @@ class CodedError extends Error {
 var toServiceError = (error, fallback) => error instanceof CodedError ? error.detail : { code: fallback };
 
 // service/model.ts
-var WINDOW_KEYS = ["5h", "7d"];
-var HOUR = 3600000;
-var WINDOW_MS = { "5h": 5 * HOUR, "7d": 7 * 24 * HOUR };
+var HOUR_MS = 3600000;
+var DAY_MS = 24 * HOUR_MS;
 var SAME_RESET_MS = 15 * 60 * 1000;
+var windowKeyOf = (windowMs) => windowMs >= DAY_MS && windowMs % DAY_MS === 0 ? `${windowMs / DAY_MS}d` : `${Math.max(1, Math.round(windowMs / HOUR_MS))}h`;
+var windowMsOfKey = (key) => {
+  const match = /^(\d+)([hd])$/.exec(key);
+  if (!match)
+    return null;
+  const count = Number(match[1]);
+  return count > 0 ? count * (match[2] === "d" ? DAY_MS : HOUR_MS) : null;
+};
 var TYPES = ["input", "output", "cacheRead", "cacheWrite"];
 var sameReset = (a, b) => a !== null && b !== null && Math.abs(a - b) < SAME_RESET_MS;
 var rawTokens = (u) => u.input + u.output + u.reasoning + u.cacheRead + u.cacheWrite;
@@ -268,35 +314,33 @@ var toTimestamp = (value) => {
 };
 var toNumber = (value) => typeof value === "number" && Number.isFinite(value) ? value : typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value)) ? Number(value) : null;
 
-// service/anthropic.ts
+// service/providers/claude.ts
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 var USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
-var RATE_LIMIT_COOLDOWN_MS = 5 * 60 * 1000;
-var RATE_LIMIT_COOLDOWN_MAX_MS = 60 * 60 * 1000;
+var SESSION_MS = 5 * HOUR_MS;
+var WEEK_MS = 7 * DAY_MS;
 var parseUsage = (payload) => {
   const windows = {};
-  const put = (key, percent, resetAt) => {
+  const put = (key, windowMs, percent, resetAt) => {
     const p = toNumber(percent);
     if (p !== null)
-      windows[key] = { percent: p, resetAt: toTimestamp(resetAt) };
+      windows[key] = { percent: p, resetAt: toTimestamp(resetAt), windowMs };
   };
   if (Array.isArray(payload?.limits)) {
     for (const limit of payload.limits) {
       if (limit?.kind === "session")
-        put("5h", limit.percent, limit.resets_at);
+        put("5h", SESSION_MS, limit.percent, limit.resets_at);
       if (limit?.kind === "weekly_all")
-        put("7d", limit.percent, limit.resets_at);
+        put("7d", WEEK_MS, limit.percent, limit.resets_at);
     }
   }
   if (!windows["5h"] && payload?.five_hour)
-    put("5h", payload.five_hour.utilization, payload.five_hour.resets_at);
+    put("5h", SESSION_MS, payload.five_hour.utilization, payload.five_hour.resets_at);
   if (!windows["7d"] && payload?.seven_day)
-    put("7d", payload.seven_day.utilization, payload.seven_day.resets_at);
+    put("7d", WEEK_MS, payload.seven_day.utilization, payload.seven_day.resets_at);
   return windows;
-};
-var nextCooldown = (refusalsInARow, retryAfterHeader) => {
-  const retry = Number(retryAfterHeader) * 1000;
-  const backoff = Math.min(RATE_LIMIT_COOLDOWN_MAX_MS, RATE_LIMIT_COOLDOWN_MS * 2 ** refusalsInARow);
-  return Math.min(RATE_LIMIT_COOLDOWN_MAX_MS, Math.max(Number.isFinite(retry) ? retry : 0, backoff));
 };
 var readAccessToken = async () => {
   const dir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
@@ -314,7 +358,7 @@ var readAccessToken = async () => {
   }
   return oauth.accessToken;
 };
-var fetchUsage = async () => {
+var readUsage = async () => {
   const response = await fetch(USAGE_URL, {
     headers: { Authorization: `Bearer ${await readAccessToken()}`, "anthropic-beta": "oauth-2025-04-20" },
     signal: AbortSignal.timeout(15000)
@@ -324,15 +368,152 @@ var fetchUsage = async () => {
   if (response.status === 401)
     throw new CodedError({ code: "claudeExpired" });
   if (!response.ok)
-    throw new CodedError({ code: "anthropicHttp", status: response.status });
+    throw new CodedError({ code: "quotaHttp", status: response.status });
   const windows = parseUsage(await response.json());
   if (Object.keys(windows).length === 0)
-    throw new CodedError({ code: "anthropicFormat" });
+    throw new CodedError({ code: "quotaFormat" });
   return { refused: false, windows };
 };
+var claudeProvider = {
+  id: "claude",
+  opencodeProviderIds: new Set(["claude-agent", "anthropic", "claude-code"]),
+  priceWeights: { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 },
+  knownWindowsMs: [SESSION_MS, WEEK_MS],
+  read: readUsage
+};
+
+// service/providers/codex.ts
+var USAGE_URL2 = "https://chatgpt.com/backend-api/wham/usage";
+var ACCESS_ENFORCEMENT = "rejected_by_access_enforcement";
+var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var parseCodexUsage = (payload, now = Date.now()) => {
+  const windows = {};
+  const limits = isRecord(payload) && isRecord(payload.rate_limit) ? payload.rate_limit : null;
+  for (const window2 of [limits?.primary_window, limits?.secondary_window]) {
+    if (!isRecord(window2))
+      continue;
+    const percent = toNumber(window2.used_percent);
+    const seconds = toNumber(window2.limit_window_seconds);
+    if (percent === null || seconds === null || seconds <= 0)
+      continue;
+    const after = toNumber(window2.reset_after_seconds);
+    const resetAt = toTimestamp(window2.reset_at) ?? (after === null ? null : now + after * 1000);
+    windows[windowKeyOf(seconds * 1000)] = { percent, resetAt, windowMs: seconds * 1000 };
+  }
+  return windows;
+};
+var isAccessEnforcement = async (response) => {
+  try {
+    const body = await response.json();
+    return isRecord(body) && isRecord(body.error) && body.error.type === ACCESS_ENFORCEMENT;
+  } catch {
+    return false;
+  }
+};
+var createCodexProvider = (credentials, now = Date.now) => ({
+  id: "codex",
+  opencodeProviderIds: new Set(["openai"]),
+  priceWeights: { input: 1, output: 5, cacheRead: 0.05, cacheWrite: 1.25 },
+  knownWindowsMs: [],
+  read: async () => {
+    const credential = await credentials.read();
+    if (!credential)
+      throw new CodedError({ code: "codexLogin" });
+    if (credential.expires !== null && credential.expires <= now())
+      throw new CodedError({ code: "codexExpired" });
+    const response = await fetch(USAGE_URL2, {
+      headers: {
+        Authorization: `Bearer ${credential.access}`,
+        Accept: "application/json",
+        ...credential.accountId ? { "ChatGPT-Account-Id": credential.accountId } : {}
+      },
+      signal: AbortSignal.timeout(15000)
+    });
+    if (response.status === 429)
+      return { refused: true, retryAfter: response.headers.get("retry-after") };
+    if (response.status === 401)
+      throw new CodedError({ code: await isAccessEnforcement(response) ? "codexUnsupported" : "codexExpired" });
+    if (!response.ok)
+      throw new CodedError({ code: "quotaHttp", status: response.status });
+    const windows = parseCodexUsage(await response.json(), now());
+    if (Object.keys(windows).length === 0)
+      throw new CodedError({ code: "quotaFormat" });
+    return { refused: false, windows };
+  }
+});
+
+// service/providers/credentials.ts
+import fs2 from "node:fs/promises";
+import os2 from "node:os";
+import path2 from "node:path";
+var isRecord2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var nonEmpty = (value) => typeof value === "string" && value !== "" ? value : null;
+var jwtExpiry = (token) => {
+  const payload = token.split(".")[1];
+  if (!payload)
+    return null;
+  try {
+    const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    return isRecord2(claims) && typeof claims.exp === "number" && Number.isFinite(claims.exp) ? claims.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+};
+var parseCodexAuth = (blob) => {
+  if (!isRecord2(blob))
+    return null;
+  const tokens = isRecord2(blob.tokens) ? blob.tokens : null;
+  const access = nonEmpty(tokens?.access_token) ?? nonEmpty(blob.accessToken);
+  if (!access)
+    return null;
+  return { access, accountId: nonEmpty(tokens?.account_id) ?? nonEmpty(blob.accountId), expires: jwtExpiry(access) };
+};
+
+class MemoryCredentialSource {
+  now;
+  credential = null;
+  constructor(now = Date.now) {
+    this.now = now;
+  }
+  set(credential) {
+    this.credential = credential;
+  }
+  async read() {
+    const credential = this.credential;
+    return credential && (credential.expires === null || credential.expires > this.now()) ? credential : null;
+  }
+}
+
+class CodexCliCredentialSource {
+  async read() {
+    const dir = process.env.CODEX_HOME || path2.join(os2.homedir(), ".codex");
+    try {
+      return parseCodexAuth(JSON.parse(await fs2.readFile(path2.join(dir, "auth.json"), "utf8")));
+    } catch {
+      return null;
+    }
+  }
+}
+var firstAvailable = (...sources) => ({
+  read: async () => {
+    for (const source of sources) {
+      const credential = await source.read();
+      if (credential)
+        return credential;
+    }
+    return null;
+  }
+});
+
+// service/providers/index.ts
+var codexCredentialFromOpenCode = new MemoryCredentialSource;
+var PROVIDERS = [
+  claudeProvider,
+  createCodexProvider(firstAvailable(codexCredentialFromOpenCode, new CodexCliCredentialSource))
+];
+var providerOfMessage = (opencodeProviderId, providers = PROVIDERS) => typeof opencodeProviderId === "string" ? providers.find((p) => p.opencodeProviderIds.has(opencodeProviderId))?.id ?? null : null;
 
 // service/opencode.ts
-var CLAUDE_PROVIDERS = new Set(["claude-agent", "anthropic", "claude-code"]);
 var MESSAGES_PER_READ = 200;
 var ACTIVE_SESSIONS_MAX = 8;
 var opencodeGet = async (route) => {
@@ -358,15 +539,16 @@ var n = (value) => toNumber(value) ?? 0;
 var toUsage = (message) => {
   const info = message?.info ?? message;
   const role = info?.role ?? info?.type ?? message?.type;
-  const provider = info?.providerID ?? info?.model?.providerID;
+  const provider = providerOfMessage(info?.providerID ?? info?.model?.providerID);
   const tokens = info?.tokens;
   const at = toTimestamp(info?.time?.completed);
   const id = info?.id ?? message?.id;
   const model = info?.modelID ?? info?.model?.id;
-  if (role !== "assistant" || !CLAUDE_PROVIDERS.has(provider) || !tokens || at === null || typeof id !== "string")
+  if (role !== "assistant" || provider === null || !tokens || at === null || typeof id !== "string")
     return null;
   return [id, {
     at,
+    provider,
     ...typeof model === "string" && model ? { model } : {},
     input: n(tokens.input),
     output: n(tokens.output),
@@ -400,47 +582,147 @@ var toActiveSessionIds = (value) => {
 };
 var readActiveSessionIds = async () => toActiveSessionIds(await opencodeGet("/api/session/active"));
 
+// service/quota-card.ts
+var CODEX_CREDENTIAL_PROVIDER = "openai";
+var quotaWindowName = (windowMs) => windowMs === 7 * DAY_MS ? "weekly" : windowKeyOf(windowMs);
+var CARD_ERRORS = {
+  codexLogin: "Codex sign-in not found.",
+  codexExpired: "The Codex sign-in has expired.",
+  codexUnsupported: "ChatGPT does not share usage for this sign-in method.",
+  quotaHttp: "ChatGPT did not return the usage.",
+  quotaFormat: "ChatGPT’s usage answer could not be read.",
+  quotaUnreachable: "ChatGPT could not be reached."
+};
+var toCodexCredential = (credential) => credential?.type === "oauth" && credential.access ? { access: credential.access, accountId: credential.accountId || null, expires: Number.isFinite(credential.expires) ? credential.expires : null } : null;
+var NOT_CONFIGURED = { ok: false, configured: false, usage: null };
+var toQuotaUsageData = (slot) => {
+  const latest = slot.samples.at(-1);
+  const error = slot.error ? { error: CARD_ERRORS[slot.error.code] ?? "Couldn’t read the Codex usage." } : {};
+  if (!latest)
+    return { ok: false, configured: true, error: "No Codex reading yet.", ...error, usage: null };
+  const windows = {};
+  for (const window2 of Object.values(latest.windows)) {
+    windows[quotaWindowName(window2.windowMs)] = { usedPercent: window2.percent, windowSeconds: window2.windowMs / 1000, resetAt: window2.resetAt };
+  }
+  return { ok: true, configured: true, ...error, usage: { windows } };
+};
+
+// service/providers/backoff.ts
+var RATE_LIMIT_COOLDOWN_MS = 5 * 60 * 1000;
+var RATE_LIMIT_COOLDOWN_MAX_MS = 60 * 60 * 1000;
+var nextCooldown = (refusalsInARow, retryAfterHeader) => {
+  const retry = Number(retryAfterHeader) * 1000;
+  const backoff = Math.min(RATE_LIMIT_COOLDOWN_MAX_MS, RATE_LIMIT_COOLDOWN_MS * 2 ** refusalsInARow);
+  return Math.min(RATE_LIMIT_COOLDOWN_MAX_MS, Math.max(Number.isFinite(retry) ? retry : 0, backoff));
+};
+
+// service/sampler.ts
+var ACTIVE_SAMPLE_GAP_MS = 3 * 60 * 1000 - 1e4;
+var IDLE_SAMPLE_GAP_MS = 30 * 60 * 1000;
+var isDue = (slot, usages, now, gap) => {
+  if (now < slot.cooldownUntil)
+    return false;
+  const spentSince = gap === "minimum" || usages.some((u) => u.at > slot.lastSampleAt);
+  return now - slot.lastSampleAt >= (spentSince ? ACTIVE_SAMPLE_GAP_MS : IDLE_SAMPLE_GAP_MS);
+};
+var applyOutcome = (slot, outcome, at) => {
+  if ("error" in outcome) {
+    slot.error = outcome.error;
+    return;
+  }
+  const { reading } = outcome;
+  slot.error = null;
+  if (reading.refused) {
+    slot.cooldownUntil = at + nextCooldown(slot.rateLimited, reading.retryAfter);
+    slot.rateLimited += 1;
+    return;
+  }
+  slot.samples.push({ at, windows: reading.windows });
+  slot.rateLimited = 0;
+};
+var createSampler = (provider, store, now = Date.now) => {
+  let running = null;
+  const run = async (gap) => {
+    const at = now();
+    let due = false;
+    await store.update((state) => {
+      const slot = state.providers[provider.id];
+      due = isDue(slot, Object.values(state.usages).filter((u) => u.provider === provider.id), at, gap);
+      if (due)
+        slot.lastSampleAt = at;
+    });
+    if (!due)
+      return;
+    let outcome;
+    try {
+      outcome = { reading: await provider.read() };
+    } catch (error) {
+      outcome = { error: toServiceError(error, "quotaUnreachable") };
+    }
+    await store.update((state) => {
+      applyOutcome(state.providers[provider.id], outcome, at);
+    });
+  };
+  return {
+    sample: (gap = "activity") => {
+      running ??= run(gap).finally(() => {
+        running = null;
+      });
+      return running;
+    }
+  };
+};
+
 // service/state.ts
-import fs2 from "node:fs/promises";
-import path2 from "node:path";
+import fs3 from "node:fs/promises";
+import path3 from "node:path";
+
+// service/providers/types.ts
+var PROVIDER_IDS = ["claude", "codex"];
+
+// service/state.ts
 var KEEP_MS = 60 * 24 * 60 * 60 * 1000;
 var SAVE_GAP_MS = 2000;
+var freshProviderState = () => ({ samples: [], lastSampleAt: 0, cooldownUntil: 0, rateLimited: 0, error: null });
 var freshState = (now) => ({
   trackedSince: now,
-  samples: [],
   usages: {},
-  lastSampleAt: 0,
-  cooldownUntil: 0,
-  rateLimited: 0,
-  errors: { quota: null, tokens: null }
+  providers: Object.fromEntries(PROVIDER_IDS.map((id) => [id, freshProviderState()])),
+  errors: { tokens: null }
 });
-var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var isRecord3 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var isFiniteNumber = (value) => typeof value === "number" && Number.isFinite(value);
 var numberOr = (value, fallback) => isFiniteNumber(value) ? value : fallback;
+var isProviderId = (value) => PROVIDER_IDS.includes(value);
 var toSample = (raw) => {
-  if (!isRecord(raw) || !isFiniteNumber(raw.at) || !isRecord(raw.windows))
+  if (!isRecord3(raw) || !isFiniteNumber(raw.at) || !isRecord3(raw.windows))
     return null;
   const windows = {};
-  for (const key of WINDOW_KEYS) {
-    const window2 = raw.windows[key];
-    if (!isRecord(window2) || !isFiniteNumber(window2.percent))
+  for (const [key, window2] of Object.entries(raw.windows)) {
+    if (!isRecord3(window2) || !isFiniteNumber(window2.percent))
       continue;
     if (window2.resetAt !== null && !isFiniteNumber(window2.resetAt))
       continue;
-    windows[key] = { percent: window2.percent, resetAt: window2.resetAt };
+    const windowMs = isFiniteNumber(window2.windowMs) && window2.windowMs > 0 ? window2.windowMs : windowMsOfKey(key);
+    if (windowMs === null)
+      continue;
+    windows[windowKeyOf(windowMs)] = { percent: window2.percent, resetAt: window2.resetAt, windowMs };
   }
   return Object.keys(windows).length > 0 ? { at: raw.at, windows } : null;
 };
 var toUsage2 = (raw) => {
-  if (!isRecord(raw))
+  if (!isRecord3(raw))
     return null;
   const { at, model, input, output, reasoning, cacheRead, cacheWrite } = raw;
   if (![at, input, output, reasoning, cacheRead, cacheWrite].every(isFiniteNumber))
     return null;
   if (model !== undefined && typeof model !== "string")
     return null;
+  if (raw.provider !== undefined && !isProviderId(raw.provider))
+    return null;
   return {
     at,
+    provider: isProviderId(raw.provider) ? raw.provider : "claude",
     ...model ? { model } : {},
     input,
     output,
@@ -450,44 +732,58 @@ var toUsage2 = (raw) => {
   };
 };
 var toServiceError2 = (raw) => {
-  if (!isRecord(raw) || !ERROR_CODES.includes(raw.code))
+  if (!isRecord3(raw) || !ERROR_CODES.includes(raw.code))
     return null;
   return { code: raw.code, ...isFiniteNumber(raw.status) ? { status: raw.status } : {} };
 };
-var sanitizeState = (raw, now = Date.now()) => {
-  const state = freshState(now);
-  if (!isRecord(raw))
-    return state;
-  state.trackedSince = numberOr(raw.trackedSince, now);
-  state.lastSampleAt = numberOr(raw.lastSampleAt, 0);
-  state.cooldownUntil = numberOr(raw.cooldownUntil, 0);
-  state.rateLimited = Math.max(0, numberOr(raw.rateLimited, 0));
+var toProviderState = (raw, error) => {
+  const slot = freshProviderState();
+  slot.lastSampleAt = numberOr(raw.lastSampleAt, 0);
+  slot.cooldownUntil = numberOr(raw.cooldownUntil, 0);
+  slot.rateLimited = Math.max(0, numberOr(raw.rateLimited, 0));
   if (Array.isArray(raw.samples)) {
     for (const entry of raw.samples) {
       const sample = toSample(entry);
       if (sample)
-        state.samples.push(sample);
+        slot.samples.push(sample);
     }
   }
-  if (isRecord(raw.usages)) {
+  slot.error = toServiceError2(error);
+  return slot;
+};
+var sanitizeState = (raw, now = Date.now()) => {
+  const state = freshState(now);
+  if (!isRecord3(raw))
+    return state;
+  state.trackedSince = numberOr(raw.trackedSince, now);
+  if (isRecord3(raw.providers)) {
+    for (const id of PROVIDER_IDS) {
+      const slot = raw.providers[id];
+      if (isRecord3(slot))
+        state.providers[id] = toProviderState(slot, slot.error);
+    }
+  } else {
+    state.providers.claude = toProviderState(raw, isRecord3(raw.errors) ? raw.errors.quota : null);
+  }
+  if (isRecord3(raw.usages)) {
     for (const [id, entry] of Object.entries(raw.usages)) {
       const usage = toUsage2(entry);
       if (usage)
         state.usages[id] = usage;
     }
   }
-  if (isRecord(raw.errors))
-    state.errors = { quota: toServiceError2(raw.errors.quota), tokens: toServiceError2(raw.errors.tokens) };
+  if (isRecord3(raw.errors))
+    state.errors = { tokens: toServiceError2(raw.errors.tokens) };
   return state;
 };
-var isMissing = (error) => isRecord(error) && error.code === "ENOENT";
+var isMissing = (error) => isRecord3(error) && error.code === "ENOENT";
 var loadState = async (filePath) => {
   let raw;
   try {
-    raw = JSON.parse(await fs2.readFile(filePath, "utf8"));
+    raw = JSON.parse(await fs3.readFile(filePath, "utf8"));
   } catch (error) {
     if (!isMissing(error))
-      await fs2.rename(filePath, `${filePath}.corrupt-${Date.now()}`).catch(() => {
+      await fs3.rename(filePath, `${filePath}.corrupt-${Date.now()}`).catch(() => {
         return;
       });
     return freshState(Date.now());
@@ -507,10 +803,10 @@ var createStore = async (filePath) => {
     dirty = false;
     lastWriteAt = Date.now();
     try {
-      await fs2.mkdir(path2.dirname(filePath), { recursive: true, mode: 448 });
+      await fs3.mkdir(path3.dirname(filePath), { recursive: true, mode: 448 });
       const tmp = `${filePath}.tmp`;
-      await fs2.writeFile(tmp, JSON.stringify(state));
-      await fs2.rename(tmp, filePath);
+      await fs3.writeFile(tmp, JSON.stringify(state));
+      await fs3.rename(tmp, filePath);
     } catch {
       dirty = true;
     }
@@ -535,7 +831,8 @@ var createStore = async (filePath) => {
       const run = queue.then(async () => {
         await change(state);
         const cutoff = Date.now() - KEEP_MS;
-        state.samples = state.samples.filter((s) => s.at >= cutoff);
+        for (const slot of Object.values(state.providers))
+          slot.samples = slot.samples.filter((s) => s.at >= cutoff);
         for (const [id, u] of Object.entries(state.usages))
           if (u.at < cutoff)
             delete state.usages[id];
@@ -683,7 +980,6 @@ var confidenceOf = (features, variances, strength) => {
 };
 
 // service/recipe.ts
-var PRICE_WEIGHTS = { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 };
 var REFERENCE = "output";
 var relativeToReference = (weights) => {
   const out = { ...weights };
@@ -709,28 +1005,28 @@ var weightedTokens = (cycle, recipe) => {
   }
   return sum;
 };
-var priceRecipe = (cyclesUsed = 0, cyclesExcluded = 0) => ({
+var priceRecipe = (prices, cyclesUsed = 0, cyclesExcluded = 0) => ({
   source: "prices",
-  weights: relativeToReference(PRICE_WEIGHTS),
+  weights: relativeToReference(prices),
   confidence: zero2(),
   modelFactors: {},
   cyclesUsed,
   cyclesExcluded
 });
 var varianceOf = (c) => (c.raw > 0 ? (c.delta * c.rawError / c.raw) ** 2 : 0) + MIN_VARIANCE;
-var fit = (cycles, excluded) => {
-  const priceTotal = cycles.reduce((sum, c) => sum + weightedTokens(c, { weights: PRICE_WEIGHTS, modelFactors: {} }), 0);
+var fit = (cycles, prices, excluded) => {
+  const priceTotal = cycles.reduce((sum, c) => sum + weightedTokens(c, { weights: prices, modelFactors: {} }), 0);
   const percentTotal = cycles.reduce((sum, c) => sum + c.delta, 0);
   if (priceTotal <= 0)
-    return priceRecipe(cycles.length, excluded);
+    return priceRecipe(prices, cycles.length, excluded);
   const scale = percentTotal / priceTotal;
   const variances = cycles.map(varianceOf);
-  const prior = TYPES.map((t) => scale * PRICE_WEIGHTS[t]);
+  const prior = TYPES.map((t) => scale * prices[t]);
   const modelVolume = new Map;
   for (const c of cycles) {
     for (const [model, totals] of Object.entries(c.byModel)) {
       const entry = modelVolume.get(model) ?? { weighted: 0, cycles: 0 };
-      entry.weighted += TYPES.reduce((s, t) => s + PRICE_WEIGHTS[t] * totals[t], 0);
+      entry.weighted += TYPES.reduce((s, t) => s + prices[t] * totals[t], 0);
       entry.cycles += 1;
       modelVolume.set(model, entry);
     }
@@ -764,7 +1060,7 @@ var fit = (cycles, excluded) => {
   u[reference] = Math.max(0.05, u[reference]);
   const weights = zero2();
   TYPES.forEach((t, k) => {
-    weights[t] = PRICE_WEIGHTS[t] * u[k];
+    weights[t] = prices[t] * u[k];
   });
   const confidence = zero2();
   confidenceOf(typeFeatures, variances, PRIOR_STRENGTH).forEach((value, k) => {
@@ -772,19 +1068,19 @@ var fit = (cycles, excluded) => {
   });
   return { source: "learned", weights: relativeToReference(weights), confidence, modelFactors: factors, cyclesUsed: cycles.length, cyclesExcluded: excluded };
 };
-var learnRecipe = (cycles) => {
+var learnRecipe = (cycles, prices) => {
   const usable = cycles.filter((c) => !(c.raw === 0 && c.delta >= 1));
   let excluded = cycles.length - usable.length;
   const enough = (list) => list.length >= MIN_CYCLES && list.reduce((s, c) => s + c.delta, 0) >= MIN_TOTAL_PERCENT;
   if (!enough(usable))
-    return priceRecipe(usable.length, excluded);
-  const first = fit(usable, excluded);
+    return priceRecipe(prices, usable.length, excluded);
+  const first = fit(usable, prices, excluded);
   const percentPerWeighted = usable.reduce((s, c) => s + c.delta, 0) / usable.reduce((s, c) => s + weightedTokens(c, first), 0);
   const kept = usable.filter((c) => Math.abs(c.delta - percentPerWeighted * weightedTokens(c, first)) <= OUTLIER_POINTS + OUTLIER_SIGMAS * Math.sqrt(varianceOf(c)));
   if (kept.length === usable.length)
     return first;
   excluded += usable.length - kept.length;
-  return enough(kept) ? fit(kept, excluded) : priceRecipe(kept.length, excluded);
+  return enough(kept) ? fit(kept, prices, excluded) : priceRecipe(prices, kept.length, excluded);
 };
 
 // service/estimate.ts
@@ -821,7 +1117,7 @@ var buildHistory = (key, samples, usages, trackedSince, cycles, now) => {
   return groupByWindow(key, samples, trackedSince).slice(-HISTORY_MAX).map((readings) => {
     const last = readings.at(-1).windows[key];
     const resetAt = last.resetAt;
-    const start = resetAt - WINDOW_MS[key];
+    const start = resetAt - last.windowMs;
     const end = Math.min(resetAt, now);
     let used = 0;
     for (const u of ordered) {
@@ -847,16 +1143,16 @@ var buildHistory = (key, samples, usages, trackedSince, cycles, now) => {
 };
 
 // service/timeline.ts
-var HOUR2 = 3600000;
 var MAX_POINTS = 240;
-var PACE_LOOKBACK_MS = { "5h": HOUR2, "7d": 24 * HOUR2 };
+var paceLookbackMs = (windowMs) => windowMs <= 5 * HOUR_MS ? HOUR_MS : 24 * HOUR_MS;
 var buildTimeline = (key, samples, usages, trackedSince, budget, now) => {
   const withKey = samples.filter((s) => s.windows[key]?.resetAt != null).sort((a, b) => a.at - b.at);
   const latest = withKey.at(-1);
   const resetAt = latest?.windows[key].resetAt ?? null;
   if (!latest || resetAt === null || resetAt <= now)
     return null;
-  const start = resetAt - WINDOW_MS[key];
+  const windowMs = latest.windows[key].windowMs;
+  const start = resetAt - windowMs;
   const readings = withKey.filter((s) => s.at >= start && sameReset(s.windows[key].resetAt, resetAt));
   const spent = usages.filter((u) => u.at > start && u.at <= now).sort((a, b) => a.at - b.at);
   const available = (percent) => budget === null ? null : Math.max(0, budget * (100 - percent) / 100);
@@ -876,7 +1172,7 @@ var buildTimeline = (key, samples, usages, trackedSince, budget, now) => {
   }
   const lastPercent = readings.at(-1)?.windows[key].percent ?? 0;
   points.push({ at: now, tokens: tokensUntil(now), percent: lastPercent, available: available(lastPercent) });
-  return { key, start, resetAt, now, budget, partial: trackedSince > start, points: thin(points), pace: paceOf(key, start, resetAt, now, lastPercent, readings, spent, budget, trackedSince) };
+  return { key, windowMs, start, resetAt, now, budget, partial: trackedSince > start, points: thin(points), pace: paceOf(key, windowMs, start, resetAt, now, lastPercent, readings, spent, budget, trackedSince) };
 };
 var thin = (points) => {
   if (points.length <= MAX_POINTS)
@@ -884,8 +1180,8 @@ var thin = (points) => {
   const step = (points.length - 1) / (MAX_POINTS - 1);
   return Array.from({ length: MAX_POINTS }, (_, i) => points[Math.round(i * step)]);
 };
-var paceOf = (key, start, resetAt, now, percent, readings, spent, budget, trackedSince) => {
-  const from = Math.max(start, trackedSince, now - PACE_LOOKBACK_MS[key]);
+var paceOf = (key, windowMs, start, resetAt, now, percent, readings, spent, budget, trackedSince) => {
+  const from = Math.max(start, trackedSince, now - paceLookbackMs(windowMs));
   const span = now - from;
   if (span < 10 * 60000)
     return null;
@@ -893,53 +1189,67 @@ var paceOf = (key, start, resetAt, now, percent, readings, spent, budget, tracke
   let basis;
   if (budget !== null && budget > 0) {
     const tokens = spent.filter((u) => u.at > from).reduce((s, u) => s + rawTokens(u), 0);
-    percentPerHour = tokens / budget * 100 / (span / HOUR2);
+    percentPerHour = tokens / budget * 100 / (span / HOUR_MS);
     basis = "tokens";
   } else {
     const before = [...readings].reverse().find((r) => r.at <= from) ?? readings[0];
     if (!before || now - before.at < 10 * 60000)
       return null;
-    percentPerHour = (percent - before.windows[key].percent) / ((now - before.at) / HOUR2);
+    percentPerHour = (percent - before.windows[key].percent) / ((now - before.at) / HOUR_MS);
     basis = "percent";
   }
-  const hoursLeft = (resetAt - now) / HOUR2;
+  const hoursLeft = (resetAt - now) / HOUR_MS;
   const projected = percent + percentPerHour * hoursLeft;
-  const exhaustAt = percentPerHour > 0 && projected >= 100 ? now + (100 - percent) / percentPerHour * HOUR2 : null;
+  const exhaustAt = percentPerHour > 0 && projected >= 100 ? now + (100 - percent) / percentPerHour * HOUR_MS : null;
   return { percentPerHour, projectedAtReset: Math.min(100, projected), exhaustAt, lookback: span, basis };
 };
 
 // service/view.ts
-var buildStatusView = (state, now) => {
-  const usages = Object.values(state.usages);
-  const cycles = Object.fromEntries(WINDOW_KEYS.map((key) => [key, buildCycles(key, state.samples, usages, state.trackedSince)]));
-  const recipe = learnRecipe(cycles["5h"]);
-  const windows = {};
-  for (const key of WINDOW_KEYS) {
-    const e = estimate(key, cycles[key], recipe);
-    windows[key] = {
-      estimate: e,
-      timeline: buildTimeline(key, state.samples, usages, state.trackedSince, e.budget, now),
-      history: buildHistory(key, state.samples, usages, state.trackedSince, cycles[key], now)
-    };
-  }
+var windowsOf = (profile, slot) => {
+  const byKey = new Map(profile.knownWindowsMs.map((ms) => [windowKeyOf(ms), ms]));
+  for (const sample of slot.samples)
+    for (const [key, window2] of Object.entries(sample.windows))
+      byKey.set(key, window2.windowMs);
+  return [...byKey].map(([key, windowMs]) => ({ key, windowMs })).sort((a, b) => a.windowMs - b.windowMs);
+};
+var buildProviderView = (profile, slot, allUsages, trackedSince, now) => {
+  const usages = allUsages.filter((u) => u.provider === profile.id);
+  const windows = windowsOf(profile, slot).map(({ key, windowMs }) => ({ key, windowMs, cycles: buildCycles(key, slot.samples, usages, trackedSince) }));
+  const recipe = learnRecipe(windows[0]?.cycles ?? [], profile.priceWeights);
   return {
-    windows,
+    id: profile.id,
+    windows: windows.map(({ key, windowMs, cycles }) => {
+      const e = estimate(key, cycles, recipe);
+      return {
+        key,
+        windowMs,
+        estimate: e,
+        timeline: buildTimeline(key, slot.samples, usages, trackedSince, e.budget, now),
+        history: buildHistory(key, slot.samples, usages, trackedSince, cycles, now)
+      };
+    }),
     recipe: { ...recipe, minCycles: MIN_CYCLES, minTotalPercent: MIN_TOTAL_PERCENT },
     minPercent: MIN_PERCENT,
     minSpreadWindows: MIN_SPREAD_WINDOWS,
-    lastReadingAt: state.samples.at(-1)?.at ?? null,
-    rateLimitedUntil: state.cooldownUntil > now ? state.cooldownUntil : null,
-    error: state.errors.quota ?? state.errors.tokens
+    lastReadingAt: slot.samples.at(-1)?.at ?? null,
+    rateLimitedUntil: slot.cooldownUntil > now ? slot.cooldownUntil : null,
+    error: slot.error
+  };
+};
+var buildStatusView = (state, now, providers = PROVIDERS) => {
+  const usages = Object.values(state.usages);
+  return {
+    providers: providers.filter((profile) => profile.knownWindowsMs.length > 0 || state.providers[profile.id].samples.length > 0).map((profile) => buildProviderView(profile, state.providers[profile.id], usages, state.trackedSince, now)),
+    tokensError: state.errors.tokens
   };
 };
 
 // service/main.ts
 var token = process.env.OPENCHAMBER_SERVICE_TOKEN;
-var ACTIVE_SAMPLE_GAP_MS = 3 * 60 * 1000 - 1e4;
-var IDLE_SAMPLE_GAP_MS = 30 * 60 * 1000;
 var ACTIVE_REFRESH_MS = 30 * 1000;
 var BODY_MAX_BYTES = 64 * 1024;
-var store = await createStore(path3.join(os2.homedir(), ".openchamber-token-budget", "state.json"));
+var PARSED_ROUTES = new Set([SESSION_EVENTS_PATH, QUOTA_PROVIDER_PATH]);
+var store = await createStore(path4.join(os3.homedir(), ".openchamber-token-budget", "state.json"));
 var shutDown = () => {
   store.flush().finally(() => process.exit(0));
 };
@@ -948,29 +1258,11 @@ process.once("SIGINT", shutDown);
 process.on("beforeExit", () => {
   store.flush();
 });
-var takeSample = () => store.update(async (state) => {
-  const now = Date.now();
-  if (now < state.cooldownUntil)
-    return;
-  const spentSince = Object.values(state.usages).some((u) => u.at > state.lastSampleAt);
-  if (now - state.lastSampleAt < (spentSince ? ACTIVE_SAMPLE_GAP_MS : IDLE_SAMPLE_GAP_MS))
-    return;
-  state.lastSampleAt = now;
-  try {
-    const reading = await fetchUsage();
-    if (reading.refused) {
-      state.cooldownUntil = now + nextCooldown(state.rateLimited, reading.retryAfter);
-      state.rateLimited += 1;
-      state.errors.quota = null;
-      return;
-    }
-    state.samples.push({ at: now, windows: reading.windows });
-    state.rateLimited = 0;
-    state.errors.quota = null;
-  } catch (error) {
-    state.errors.quota = toServiceError(error, "anthropicUnreachable");
-  }
-});
+var samplers = new Map(PROVIDERS.map((provider) => [provider.id, createSampler(provider, store)]));
+var codexSampler = samplers.get("codex");
+var sampleAll = () => Promise.all([...samplers.values()].map((sampler) => sampler.sample().catch(() => {
+  return;
+})));
 var recordTokenError = (error) => store.update((state) => {
   state.errors.tokens = toServiceError(error, "unknown");
 });
@@ -1003,7 +1295,7 @@ var refreshActiveSessions = () => {
   });
   return activeRefresh;
 };
-var followRunningSessions = () => refreshActiveSessions().then(() => takeSample()).catch(() => {
+var followRunningSessions = () => refreshActiveSessions().then(sampleAll).catch(() => {
   return;
 });
 var route = async (method, urlPath, body) => {
@@ -1022,11 +1314,24 @@ var route = async (method, urlPath, body) => {
     if (!request)
       return null;
     setImmediate(() => {
-      recordSession(request.event.session.id).catch(recordTokenError).then(() => takeSample()).catch(() => {
+      recordSession(request.event.session.id).catch(recordTokenError).then(sampleAll).catch(() => {
         return;
       });
     });
     return { ok: true };
+  }
+  if (urlPath === QUOTA_PROVIDER_PATH && method === "POST") {
+    const request = readQuotaProviderRequest(body);
+    if (!request)
+      return null;
+    const credential = toCodexCredential(request.input.credentials[CODEX_CREDENTIAL_PROVIDER]);
+    codexCredentialFromOpenCode.set(credential);
+    if (!credential)
+      return { ok: true, data: NOT_CONFIGURED };
+    await codexSampler.sample("minimum").catch(() => {
+      return;
+    });
+    return { ok: true, data: toQuotaUsageData(store.state().providers.codex) };
   }
   return null;
 };
@@ -1066,7 +1371,7 @@ http.createServer((req, res) => {
     if (size > BODY_MAX_BYTES)
       return;
     route(req.method ?? "GET", urlPath, Buffer.concat(chunks).toString("utf8")).then((answer) => {
-      if (answer === null && urlPath === SESSION_EVENTS_PATH) {
+      if (answer === null && PARSED_ROUTES.has(urlPath)) {
         res.writeHead(400).end("{}");
         return;
       }

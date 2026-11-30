@@ -1,34 +1,55 @@
 // Everything the Work Status page draws, from the kept state. Pure: no I/O.
-import type { StatusView, WindowView } from './contract.ts';
-import { buildCycles, type Cycle } from './cycles.ts';
+import type { ProviderView, StatusView, WindowView } from './contract.ts';
+import { buildCycles } from './cycles.ts';
 import { estimate, MIN_PERCENT, MIN_SPREAD_WINDOWS } from './estimate.ts';
 import { buildHistory } from './history.ts';
-import { WINDOW_KEYS, type WindowKey } from './model.ts';
+import { windowKeyOf, type Usage } from './model.ts';
+import { PROVIDERS } from './providers/index.ts';
+import type { ProviderProfile } from './providers/types.ts';
 import { MIN_CYCLES, MIN_TOTAL_PERCENT, learnRecipe } from './recipe.ts';
-import type { State } from './state.ts';
+import type { ProviderState, State } from './state.ts';
 import { buildTimeline } from './timeline.ts';
 
-export const buildStatusView = (state: State, now: number): StatusView => {
-  const usages = Object.values(state.usages);
-  const cycles = Object.fromEntries(WINDOW_KEYS.map((key) => [key, buildCycles(key, state.samples, usages, state.trackedSince)])) as Record<WindowKey, Cycle[]>;
-  const recipe = learnRecipe(cycles['5h']);
-  const windows = {} as Record<WindowKey, WindowView>;
-  for (const key of WINDOW_KEYS) {
-    const e = estimate(key, cycles[key], recipe);
-    windows[key] = {
-      estimate: e,
-      timeline: buildTimeline(key, state.samples, usages, state.trackedSince, e.budget, now),
-      history: buildHistory(key, state.samples, usages, state.trackedSince, cycles[key], now),
-    };
-  }
+/** The provider's windows, shortest first: those it always has, and those its readings brought. */
+const windowsOf = (profile: ProviderProfile, slot: ProviderState): { key: string; windowMs: number }[] => {
+  const byKey = new Map<string, number>(profile.knownWindowsMs.map((ms) => [windowKeyOf(ms), ms]));
+  for (const sample of slot.samples) for (const [key, window] of Object.entries(sample.windows)) byKey.set(key, window.windowMs);
+  return [...byKey].map(([key, windowMs]) => ({ key, windowMs })).sort((a, b) => a.windowMs - b.windowMs);
+};
+
+const buildProviderView = (profile: ProviderProfile, slot: ProviderState, allUsages: Usage[], trackedSince: number, now: number): ProviderView => {
+  const usages = allUsages.filter((u) => u.provider === profile.id);
+  const windows = windowsOf(profile, slot).map(({ key, windowMs }) => ({ key, windowMs, cycles: buildCycles(key, slot.samples, usages, trackedSince) }));
+  // The shortest window holds the most windows to learn from.
+  const recipe = learnRecipe(windows[0]?.cycles ?? [], profile.priceWeights);
   return {
-    windows,
+    id: profile.id,
+    windows: windows.map(({ key, windowMs, cycles }): WindowView => {
+      const e = estimate(key, cycles, recipe);
+      return {
+        key,
+        windowMs,
+        estimate: e,
+        timeline: buildTimeline(key, slot.samples, usages, trackedSince, e.budget, now),
+        history: buildHistory(key, slot.samples, usages, trackedSince, cycles, now),
+      };
+    }),
     recipe: { ...recipe, minCycles: MIN_CYCLES, minTotalPercent: MIN_TOTAL_PERCENT },
     minPercent: MIN_PERCENT,
     minSpreadWindows: MIN_SPREAD_WINDOWS,
-    lastReadingAt: state.samples.at(-1)?.at ?? null,
-    rateLimitedUntil: state.cooldownUntil > now ? state.cooldownUntil : null,
-    // The quota is the section's subject: its failure comes first.
-    error: state.errors.quota ?? state.errors.tokens,
+    lastReadingAt: slot.samples.at(-1)?.at ?? null,
+    rateLimitedUntil: slot.cooldownUntil > now ? slot.cooldownUntil : null,
+    error: slot.error,
+  };
+};
+
+/** A provider with windows of its own is always listed; another one once it has a reading, so a missing login stays silent. */
+export const buildStatusView = (state: State, now: number, providers: readonly ProviderProfile[] = PROVIDERS): StatusView => {
+  const usages = Object.values(state.usages);
+  return {
+    providers: providers
+      .filter((profile) => profile.knownWindowsMs.length > 0 || state.providers[profile.id].samples.length > 0)
+      .map((profile) => buildProviderView(profile, state.providers[profile.id], usages, state.trackedSince, now)),
+    tokensError: state.errors.tokens,
   };
 };

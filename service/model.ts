@@ -1,15 +1,30 @@
 // The data the service keeps: quota readings and token counts. Pure: no I/O.
+import type { ProviderId } from './providers/types.ts';
 
-export type WindowKey = '5h' | '7d';
-export const WINDOW_KEYS: WindowKey[] = ['5h', '7d'];
+/** A window named by its length: `5h`, `7d`, `30d`. */
+export type WindowKey = string;
 
-const HOUR = 3600_000;
-export const WINDOW_MS: Record<WindowKey, number> = { '5h': 5 * HOUR, '7d': 7 * 24 * HOUR };
+export const HOUR_MS = 3600_000;
+export const DAY_MS = 24 * HOUR_MS;
 /** Two readings whose resets are this close belong to the same window: the reset time jitters a little. */
 export const SAME_RESET_MS = 15 * 60 * 1000;
 
-export type Sample = { at: number; windows: Partial<Record<WindowKey, { percent: number; resetAt: number | null }>> };
-export type Usage = { at: number; model?: string; input: number; output: number; reasoning: number; cacheRead: number; cacheWrite: number };
+/** Whole days when the length is a whole number of days, hours otherwise. */
+export const windowKeyOf = (windowMs: number): WindowKey =>
+  (windowMs >= DAY_MS && windowMs % DAY_MS === 0 ? `${windowMs / DAY_MS}d` : `${Math.max(1, Math.round(windowMs / HOUR_MS))}h`);
+
+/** The length a key names (`5h`, `7d`), or null for anything else. */
+export const windowMsOfKey = (key: string): number | null => {
+  const match = /^(\d+)([hd])$/.exec(key);
+  if (!match) return null;
+  const count = Number(match[1]);
+  return count > 0 ? count * (match[2] === 'd' ? DAY_MS : HOUR_MS) : null;
+};
+
+export type SampleWindow = { percent: number; resetAt: number | null; windowMs: number };
+export type SampleWindows = Record<WindowKey, SampleWindow>;
+export type Sample = { at: number; windows: SampleWindows };
+export type Usage = { at: number; provider: ProviderId; model?: string; input: number; output: number; reasoning: number; cacheRead: number; cacheWrite: number };
 
 export const TYPES = ['input', 'output', 'cacheRead', 'cacheWrite'] as const;
 export type TokenType = (typeof TYPES)[number];
