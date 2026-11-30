@@ -40,15 +40,12 @@ const en = {
   'duration.hoursOnly': '{hours}h',
   'duration.minutes': '{minutes} min',
 
-  'reset': 'Resets {time} · in {duration}',
 
   'kpi.used': 'Used',
   'kpi.used.value': '{tokens} tokens',
   'kpi.used.partial': 'since tracking began',
   'kpi.left': 'Left',
   'kpi.left.value': '≈\u00a0{tokens}',
-  'kpi.left.sub': 'of ≈\u00a0{budget} · ±{error}',
-  'kpi.left.subProvisional': 'of ≈\u00a0{budget} · first estimate',
   'kpi.left.pending': 'Estimating…',
   'kpi.quota': 'Quota',
   'kpi.quota.sub': '≈\u00a0{percent} at reset',
@@ -145,15 +142,12 @@ const fr: typeof en = {
   'duration.hoursOnly': '{hours}\u00a0h',
   'duration.minutes': '{minutes}\u00a0min',
 
-  'reset': 'Reset {time} · dans {duration}',
 
   'kpi.used': 'Utilisés',
   'kpi.used.value': '{tokens} tokens',
   'kpi.used.partial': 'depuis le début du suivi',
   'kpi.left': 'Restants',
   'kpi.left.value': '≈\u00a0{tokens}',
-  'kpi.left.sub': 'sur ≈\u00a0{budget} · ±{error}',
-  'kpi.left.subProvisional': 'sur ≈\u00a0{budget} · 1re estimation',
   'kpi.left.pending': 'Estimation en cours',
   'kpi.quota': 'Quota',
   'kpi.quota.sub': '≈\u00a0{percent} au reset',
