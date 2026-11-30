@@ -2,14 +2,15 @@
 import type { Timeline, TimelinePoint } from '../service/timeline.ts';
 import { CHART_HEIGHT, bindNavigation, chartFrame, chartX, drawGrid, niceMax, placeTip } from './chart-kit.ts';
 import { el, svg, tipRow } from './dom.ts';
-import { formatClock, formatDay, formatPercent, formatTokens, formatWhen, t } from './i18n.ts';
+import { DAY_MS } from '../service/model.ts';
+import { formatClock, formatDay, formatPercent, formatTokens, formatWhen, formatWindowName, t } from './i18n.ts';
 import { COLORS, LEVEL_COLORS, quotaColor, quotaLevel } from './palette.ts';
 
 const nearest = (points: TimelinePoint[], at: number) => points.reduce((best, p) => (Math.abs(p.at - at) < Math.abs(best.at - at) ? p : best));
 
 const describe = (timeline: Timeline) => {
   const last = timeline.points.at(-1)!;
-  const params = { window: t(`window.${timeline.key}`), used: formatTokens(last.tokens), percent: formatPercent(last.percent) };
+  const params = { window: formatWindowName(timeline.windowMs), used: formatTokens(last.tokens), percent: formatPercent(last.percent) };
   return last.available === null ? t('chart.label', params) : t('chart.labelLeft', { ...params, left: formatTokens(last.available) });
 };
 
@@ -21,7 +22,7 @@ export const drawTimelineChart = (slot: HTMLElement, width: number, timeline: Ti
 
   const chart = svg('svg', { viewBox: `0 0 ${width} ${height}`, height, role: 'img', 'aria-label': describe(timeline) });
   drawGrid(chart, frame);
-  const axisLabel = (at: number) => (timeline.key === '5h' ? formatClock(at) : formatDay(at));
+  const axisLabel = (at: number) => (timeline.windowMs < DAY_MS ? formatClock(at) : formatDay(at));
   const xLabel = (at: number, anchor: string) => {
     const text = svg('text', { x: x(at), y: height - 4, 'text-anchor': anchor });
     text.textContent = axisLabel(at);

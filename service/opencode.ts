@@ -1,9 +1,8 @@
-// Token counts of Claude replies, read from OpenCode with the service's read-only access.
+// Token counts of replies billed to a followed subscription, read from OpenCode with the service's read-only access.
 import { CodedError } from './contract.ts';
 import { toNumber, toTimestamp, type Usage } from './model.ts';
+import { providerOfMessage } from './providers/index.ts';
 
-// OpenCode provider ids that bill the Claude subscription.
-const CLAUDE_PROVIDERS = new Set(['claude-agent', 'anthropic', 'claude-code']);
 /** Messages read per session: enough for every step since the last wake, and small enough to stay far under the response cap. */
 const MESSAGES_PER_READ = 200;
 /** Running sessions read per wake. */
@@ -32,14 +31,15 @@ const n = (value: unknown) => toNumber(value) ?? 0;
 export const toUsage = (message: any): [string, Usage] | null => {
   const info = message?.info ?? message;
   const role = info?.role ?? info?.type ?? message?.type;
-  const provider = info?.providerID ?? info?.model?.providerID;
+  const provider = providerOfMessage(info?.providerID ?? info?.model?.providerID);
   const tokens = info?.tokens;
   const at = toTimestamp(info?.time?.completed);
   const id = info?.id ?? message?.id;
   const model = info?.modelID ?? info?.model?.id;
-  if (role !== 'assistant' || !CLAUDE_PROVIDERS.has(provider) || !tokens || at === null || typeof id !== 'string') return null;
+  if (role !== 'assistant' || provider === null || !tokens || at === null || typeof id !== 'string') return null;
   return [id, {
     at,
+    provider,
     ...(typeof model === 'string' && model ? { model } : {}),
     input: n(tokens.input),
     output: n(tokens.output),

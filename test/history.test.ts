@@ -4,8 +4,8 @@ import { buildCycles } from '../service/cycles.ts';
 import type { Sample, Usage } from '../service/model.ts';
 
 const H = 3600_000;
-const usage = (at: number, cacheRead: number): Usage => ({ at, input: 0, output: 0, reasoning: 0, cacheRead, cacheWrite: 0 });
-const sample = (at: number, percent: number, resetAt: number): Sample => ({ at, windows: { '5h': { percent, resetAt } } });
+const usage = (at: number, cacheRead: number): Usage => ({ at, provider: 'claude', input: 0, output: 0, reasoning: 0, cacheRead, cacheWrite: 0 });
+const sample = (at: number, percent: number, resetAt: number): Sample => ({ at, windows: { '5h': { percent, resetAt, windowMs: 5 * H } } });
 
 test('one entry per window: tokens used, last quota reading and the budget timed on its own points', () => {
   const firstReset = 5 * H;

@@ -1,6 +1,6 @@
 // Past windows, one entry each, for the history chart. Pure: no I/O.
 import { groupByWindow, type Cycle } from './cycles.ts';
-import { WINDOW_MS, rawTokens, type Sample, type Usage, type WindowKey } from './model.ts';
+import { rawTokens, type Sample, type Usage, type WindowKey } from './model.ts';
 
 /** Windows shown, newest last. */
 export const HISTORY_MAX = 12;
@@ -28,7 +28,7 @@ export const buildHistory = (key: WindowKey, samples: Sample[], usages: Usage[],
   return groupByWindow(key, samples, trackedSince).slice(-HISTORY_MAX).map((readings) => {
     const last = readings.at(-1)!.windows[key]!;
     const resetAt = last.resetAt!;
-    const start = resetAt - WINDOW_MS[key];
+    const start = resetAt - last.windowMs;
     const end = Math.min(resetAt, now);
     let used = 0;
     for (const u of ordered) {

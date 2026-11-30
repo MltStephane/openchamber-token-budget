@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test';
 import { buildCycles } from '../service/cycles.ts';
 import type { Sample, Usage } from '../service/model.ts';
-import { learnRecipe } from '../service/recipe.ts';
+import { claudeProvider } from '../service/providers/claude.ts';
+import { learnRecipe as learnWithPrices } from '../service/recipe.ts';
 import { estimate } from '../service/estimate.ts';
 
 // Deterministic pseudo-random numbers.
@@ -9,6 +10,7 @@ let seed = 42;
 const rand = () => { seed = (seed * 1103515245 + 12345) % 2 ** 31; return seed / 2 ** 31; };
 
 const H = 3600_000;
+const learnRecipe = (cycles: Parameters<typeof learnWithPrices>[0]) => learnWithPrices(cycles, claudeProvider.priceWeights);
 /** Simulates windows of 5 h with a known recipe; percent readings are rounded down like the gauge. */
 const simulate = (windows: number, truth: { output: number; cacheRead: number; cacheWrite: number; models: Record<string, number> }, perPercent: number, outside: number[] = []) => {
   const samples: Sample[] = [];
@@ -21,11 +23,11 @@ const simulate = (windows: number, truth: { output: number; cacheRead: number; c
     // Each window has its own mix: long contexts (cache heavy) or chatty (output heavy).
     const cacheHeavy = rand();
     const model = rand() < 0.3 ? 'sonnet' : 'opus';
-    samples.push({ at: t + 1, windows: { '5h': { percent: 0, resetAt: reset } } });
+    samples.push({ at: t + 1, windows: { '5h': { percent: 0, resetAt: reset, windowMs: 5 * H } } });
     for (let step = 0; step < 40; step += 1) {
       t += 6 * 60_000;
       const u: Usage = {
-        at: t - 1, model, input: 2,
+        at: t - 1, provider: 'claude', model, input: 2,
         output: Math.round(200 + 3000 * rand() * (1 - cacheHeavy)), reasoning: Math.round(100 * rand()),
         cacheRead: Math.round(20_000 + 150_000 * cacheHeavy * rand()), cacheWrite: Math.round(2000 * rand()),
       };
@@ -33,7 +35,7 @@ const simulate = (windows: number, truth: { output: number; cacheRead: number; c
       id += 1;
       spent += truth.models[model]! * (u.input + truth.output * (u.output + u.reasoning) + truth.cacheRead * u.cacheRead + truth.cacheWrite * u.cacheWrite);
       if (outside.includes(w) && step === 20) spent += 30 * perPercent;
-      samples.push({ at: t, windows: { '5h': { percent: Math.floor(spent / perPercent), resetAt: reset } } });
+      samples.push({ at: t, windows: { '5h': { percent: Math.floor(spent / perPercent), resetAt: reset, windowMs: 5 * H } } });
     }
     t = reset + 1;
   }
@@ -94,8 +96,8 @@ test('times the budget from tick to tick, within its stated error', () => {
 
 test('a window with a single tick measures nothing', () => {
   const at = (m: number) => m * 60_000;
-  const samples = [0, 0, 3, 3].map((percent, i) => ({ at: at(i * 10), windows: { '5h': { percent, resetAt: at(300) } } }));
-  const usages = [{ at: at(15), input: 0, output: 100, reasoning: 0, cacheRead: 0, cacheWrite: 0 }];
+  const samples = [0, 0, 3, 3].map((percent, i) => ({ at: at(i * 10), windows: { '5h': { percent, resetAt: at(300), windowMs: 5 * H } } }));
+  const usages: Usage[] = [{ at: at(15), provider: 'claude', input: 0, output: 100, reasoning: 0, cacheRead: 0, cacheWrite: 0 }];
   expect(buildCycles('5h', samples, usages, 0)).toEqual([]);
 });
 

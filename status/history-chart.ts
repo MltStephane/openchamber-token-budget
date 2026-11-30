@@ -1,12 +1,12 @@
 // Past windows: one stacked bar each (used, then left: together the estimated total) and the final quota as a line.
 import type { HistoryWindow } from '../service/history.ts';
-import type { WindowKey } from '../service/model.ts';
+import { DAY_MS } from '../service/model.ts';
 import { CHART_HEIGHT, bindNavigation, chartFrame, chartX, drawGrid, niceMax, placeTip } from './chart-kit.ts';
 import { el, svg, tipRow } from './dom.ts';
 import { formatDay, formatPercent, formatTokens, formatWhen, t } from './i18n.ts';
 import { COLORS, quotaColor, quotaLevel } from './palette.ts';
 
-export const drawHistoryChart = (slot: HTMLElement, width: number, windows: HistoryWindow[], key: WindowKey) => {
+export const drawHistoryChart = (slot: HTMLElement, width: number, windows: HistoryWindow[], windowMs: number) => {
   const frame = chartFrame(width, CHART_HEIGHT + 10, niceMax(Math.max(1, ...windows.map((w) => w.used + (w.left ?? 0)))));
   const { height, pad, plotW, plotH, yTokens, yPercent } = frame;
   // At least 6 slots, so a short history keeps narrow bars instead of wide blocks.
@@ -41,7 +41,7 @@ export const drawHistoryChart = (slot: HTMLElement, width: number, windows: Hist
     chart.append(svg('circle', { cx: points[i]![0], cy: points[i]![1], r: critical ? 3 : 2.25, fill: quotaColor(w.percent), stroke: 'var(--oc-bg)', 'stroke-width': 1 }));
   });
   // The first and last windows only: more labels collide in a narrow section, and the tooltip has every date.
-  const axisLabel = (at: number) => (key === '5h' ? formatWhen(at, now) : formatDay(at));
+  const axisLabel = (at: number) => (windowMs < DAY_MS ? formatWhen(at, now) : formatDay(at));
   const first = svg('text', { x: pad.left, y: height - 4, 'text-anchor': 'start' });
   first.textContent = axisLabel(windows[0]!.start);
   chart.append(first);

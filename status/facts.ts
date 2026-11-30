@@ -1,12 +1,12 @@
 // The "How it's calculated" content: each budget with its margin, the token costs, the last reading.
-import type { StatusView } from '../service/contract.ts';
+import type { ProviderView } from '../service/contract.ts';
 import { el, line } from './dom.ts';
-import { formatClock, formatCount, formatFactor, formatPercent, formatTokens, t } from './i18n.ts';
+import { formatClock, formatCount, formatFactor, formatPercent, formatTokens, formatWindowTab, t } from './i18n.ts';
 
 /** A relative error as a whole percent, at least 1. */
 export const errorPercent = (relative: number | null) => formatPercent(Math.max(1, Math.round((relative ?? 0) * 100)));
 
-export const drawFacts = (facts: HTMLElement, view: StatusView | null) => {
+export const drawFacts = (facts: HTMLElement, view: ProviderView | null) => {
   facts.replaceChildren();
   if (!view) return;
   const fact = (term: string, value: string, detail?: string) => {
@@ -15,9 +15,9 @@ export const drawFacts = (facts: HTMLElement, view: StatusView | null) => {
     if (detail) block.append(el('p', '', detail));
     facts.append(block);
   };
-  for (const key of ['5h', '7d'] as const) {
-    const e = view.windows[key].estimate;
-    const term = t('details.budget', { window: t(`tab.${key}`) });
+  for (const window of view.windows) {
+    const e = window.estimate;
+    const term = t('details.budget', { window: formatWindowTab(window.windowMs) });
     if (e.budget !== null) {
       const measured = t('details.budget.detail', { percent: e.measuredPercent, count: e.windows });
       if (e.provisional) {

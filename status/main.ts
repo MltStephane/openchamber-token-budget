@@ -1,16 +1,18 @@
 import { connectHost } from '@openchamber/sdk';
 import { applyHostReady, mountBanner, mountEmpty, mountTabs } from '@openchamber/sdk/ui';
-import type { ServiceError, StatusView } from '../service/contract.ts';
+import type { ProviderView, ServiceError, StatusView, WindowView } from '../service/contract.ts';
 import type { WindowKey } from '../service/model.ts';
+import { PROVIDER_IDS, type ProviderId } from '../service/providers/types.ts';
 import { chartWidth } from './chart-kit.ts';
 import { chevron, dot, el, line } from './dom.ts';
 import { drawFacts, errorPercent } from './facts.ts';
 import { drawHistoryChart } from './history-chart.ts';
-import { formatClock, formatDuration, formatPercent, formatTokens, formatWhen, setLocale, t, type Locale, type MessageKey } from './i18n.ts';
+import { formatClock, formatDuration, formatPercent, formatTokens, formatWhen, formatWindowTab, setLocale, t, type Locale, type MessageKey } from './i18n.ts';
 import { COLORS, quotaColor } from './palette.ts';
 import { drawTimelineChart } from './timeline-chart.ts';
 
-type Tab = WindowKey | 'history';
+const HISTORY_TAB = 'history';
+type Tab = WindowKey | typeof HISTORY_TAB;
 /** Why the last load failed, as a message key with its parameters. */
 type Failure = { key: MessageKey; status?: number };
 
@@ -21,21 +23,28 @@ const root = document.querySelector<HTMLElement>('#root')!;
 
 let view: StatusView | null = null;
 let failure: Failure | null = null;
-let active: Tab = '5h';
+/** Kept across redraws; the first provider stands in when it is gone. */
+let selectedProvider: ProviderId | null = null;
+/** A window key of the selected provider, or History. */
+let active: Tab = '';
 /** The window kind the History tab shows. */
-let historyKey: WindowKey = '5h';
+let historyKey: WindowKey = '';
 let locale: Locale | null = null;
 
-const errorText = (error: ServiceError) => t(`error.${error.code}` as MessageKey, { status: error.status ?? '' });
+const providerName = (id: ProviderId) => t(`provider.${id}`);
+const errorText = (error: ServiceError, provider: ProviderId | null) =>
+  t(`error.${error.code}` as MessageKey, { status: error.status ?? '', provider: provider ? providerName(provider) : '' });
 const failureText = () => (failure ? t(failure.key, { status: failure.status ?? '' }) : '');
 
 // ---- Layout ----
 
+/** Claude, Codex: shown only when more than one provider has data. */
+const providerSlot = el('div', 'providers');
 const bannerSlot = el('div', 'banner');
 const head = el('div', 'head');
 const tabsSlot = el('div');
 const resetText = el('span', 'reset');
-/** The History tab's 5h / 7d picker, on the tabs' line. */
+/** The History tab's picker over the provider's windows, on the tabs' line. */
 const pickerSlot = el('div');
 head.append(tabsSlot, resetText, pickerSlot);
 const kpis = el('div');
@@ -49,20 +58,52 @@ summary.append(chevron(), summaryText);
 const facts = el('div');
 const scope = el('p', 'scope');
 details.append(summary, facts, scope);
-root.append(bannerSlot, head, kpis, chartSlot, pace, notes, details);
+root.append(providerSlot, bannerSlot, head, kpis, chartSlot, pace, notes, details);
 
-let tabs: ReturnType<typeof mountTabs> | null = null;
-const mountWindowTabs = () => {
-  tabs?.dispose();
-  tabs = mountTabs(tabsSlot, {
-    items: [{ id: '5h', label: t('tab.5h') }, { id: '7d', label: t('tab.7d') }, { id: 'history', label: t('tab.history') }],
-    activeId: active,
-    onChange: (next) => {
-      active = next as Tab;
-      tabs?.update({ activeId: active });
-      draw();
-    },
-  });
+type Tabs = ReturnType<typeof mountTabs>;
+/** Mounts the tabs once, then only updates them: their items change with the provider and the language. */
+const syncTabs = (tabs: Tabs | null, slot: HTMLElement, items: { id: string; label: string }[], activeId: string, onChange: (id: string) => void): Tabs | null => {
+  if (items.length === 0) {
+    tabs?.dispose();
+    return null;
+  }
+  if (tabs) {
+    tabs.update({ items, activeId });
+    return tabs;
+  }
+  return mountTabs(slot, { items, activeId, onChange });
+};
+
+let providerTabs: Tabs | null = null;
+let windowTabs: Tabs | null = null;
+
+const onProviderChange = (next: string) => {
+  selectedProvider = next as ProviderId;
+  draw();
+};
+const onWindowChange = (next: string) => {
+  active = next;
+  draw();
+};
+
+/** The selected provider, its tab and its History window kept valid when the data changes. */
+const selectProvider = (current: StatusView): ProviderView | null => {
+  const provider = current.providers.find((p) => p.id === selectedProvider) ?? current.providers[0] ?? null;
+  if (!provider) return null;
+  selectedProvider = provider.id;
+  const keys = provider.windows.map((w) => w.key);
+  if (active !== HISTORY_TAB && !keys.includes(active)) active = keys[0] ?? HISTORY_TAB;
+  if (!keys.includes(historyKey)) historyKey = keys[0] ?? '';
+  return provider;
+};
+
+const windowItems = (provider: ProviderView) => provider.windows.map((w) => ({ id: w.key, label: formatWindowTab(w.windowMs) }));
+
+const drawTabs = (current: StatusView | null, provider: ProviderView | null) => {
+  const providers = current && current.providers.length > 1 ? current.providers : [];
+  providerTabs = syncTabs(providerTabs, providerSlot, providers.map((p) => ({ id: p.id, label: providerName(p.id) })), provider?.id ?? '', onProviderChange);
+  const windows = provider ? [...windowItems(provider), { id: HISTORY_TAB, label: t('tab.history') }] : [];
+  windowTabs = syncTabs(windowTabs, tabsSlot, windows, active, onWindowChange);
 };
 
 // ---- Drawing ----
@@ -77,23 +118,28 @@ const draw = () => {
   for (const node of [bannerSlot, kpis, chartSlot, pickerSlot]) node.replaceChildren();
   for (const node of [pace, notes, resetText]) node.textContent = '';
   summaryText.textContent = t('details.summary');
-  scope.textContent = t('details.scope');
+  const provider = view ? selectProvider(view) : null;
+  drawTabs(view, provider);
+  scope.textContent = provider ? t(`details.scope.${provider.id}`) : '';
 
-  if (!view) {
+  if (!view || !provider) {
     if (failure) mounted.push(mountEmpty(chartSlot, { title: t('load.title'), body: failureText(), action: { label: t('common.retry'), onClick: () => { void load(); } } }));
-    drawFacts(facts, view);
+    drawFacts(facts, null);
     return;
   }
-  if (view.error) mounted.push(mountBanner(bannerSlot, { tone: 'warning', title: errorText(view.error) }));
+  // The quota is the section's subject: its failure comes first.
+  if (provider.error) mounted.push(mountBanner(bannerSlot, { tone: 'warning', title: errorText(provider.error, provider.id) }));
+  else if (view.tokensError) mounted.push(mountBanner(bannerSlot, { tone: 'warning', title: errorText(view.tokensError, null) }));
   else if (failure) mounted.push(mountBanner(bannerSlot, { tone: 'warning', title: t('load.stale'), body: failureText() }));
 
-  if (active === 'history') drawHistory(view);
-  else drawWindow(view, active, chartHadFocus);
-  drawFacts(facts, view);
+  const shown = provider.windows.find((w) => w.key === active);
+  if (shown) drawWindow(provider, shown, chartHadFocus);
+  else drawHistory(provider);
+  drawFacts(facts, provider);
 };
 
-const drawWindow = (current: StatusView, key: WindowKey, chartHadFocus: boolean) => {
-  const { estimate, timeline } = current.windows[key];
+const drawWindow = (current: ProviderView, window: WindowView, chartHadFocus: boolean) => {
+  const { estimate, timeline } = window;
   if (!timeline) {
     mounted.push(mountEmpty(chartSlot, { title: t('empty.title'), body: t('empty.body') }));
     return;
@@ -131,19 +177,22 @@ const drawWindow = (current: StatusView, key: WindowKey, chartHadFocus: boolean)
     }
   }
   notes.textContent = [
-    current.rateLimitedUntil ? t('note.rateLimited', { time: formatClock(current.rateLimitedUntil) }) : '',
+    current.rateLimitedUntil ? t('note.rateLimited', { provider: providerName(current.id), time: formatClock(current.rateLimitedUntil) }) : '',
     timeline.partial ? t('note.partial') : '',
   ].filter(Boolean).join(' ');
 };
 
-const drawHistory = (current: StatusView) => {
-  mounted.push(mountTabs(pickerSlot, {
-    items: [{ id: '5h', label: t('tab.5h') }, { id: '7d', label: t('tab.7d') }],
-    activeId: historyKey,
-    onChange: (next) => { historyKey = next as WindowKey; draw(); },
-  }));
-  const windows = current.windows[historyKey].history;
-  if (windows.length === 0) {
+const drawHistory = (current: ProviderView) => {
+  if (current.windows.length > 1) {
+    mounted.push(mountTabs(pickerSlot, {
+      items: windowItems(current),
+      activeId: historyKey,
+      onChange: (next) => { historyKey = next; draw(); },
+    }));
+  }
+  const shown = current.windows.find((w) => w.key === historyKey);
+  const windows = shown?.history ?? [];
+  if (!shown || windows.length === 0) {
     mounted.push(mountEmpty(chartSlot, { title: t('history.empty.title'), body: t('history.empty.body') }));
     return;
   }
@@ -157,23 +206,23 @@ const drawHistory = (current: StatusView) => {
   item(t('history.left'), dot(COLORS.leftFill, 'square'));
   item(t('history.quota'), dot(COLORS.quota, 'line'));
   kpis.append(legend);
-  drawHistoryChart(chartSlot, chartWidth(chartSlot, root.clientWidth - 16), windows, historyKey);
+  drawHistoryChart(chartSlot, chartWidth(chartSlot, root.clientWidth - 16), windows, shown.windowMs);
   notes.textContent = t('history.note');
 };
 
 // ---- Data ----
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
-/** Enough of the shape to draw without throwing: a service from another version answers otherwise. */
-const isStatusView = (value: unknown): value is StatusView => {
-  if (!isObject(value) || !isObject(value.windows) || !isObject(value.recipe)) return false;
-  const { recipe } = value;
-  if (!isObject(recipe.weights) || !isObject(recipe.confidence) || !isObject(recipe.modelFactors)) return false;
-  return (['5h', '7d'] as const).every((key) => {
-    const window = (value.windows as Record<string, unknown>)[key];
-    return isObject(window) && isObject(window.estimate) && Array.isArray(window.history) && (window.timeline === null || isObject(window.timeline));
-  });
+const isWindowView = (window: unknown) => isObject(window) && typeof window.key === 'string' && typeof window.windowMs === 'number'
+  && isObject(window.estimate) && Array.isArray(window.history) && (window.timeline === null || isObject(window.timeline));
+const isProviderView = (provider: unknown) => {
+  if (!isObject(provider) || !(PROVIDER_IDS as readonly unknown[]).includes(provider.id) || !Array.isArray(provider.windows) || !isObject(provider.recipe)) return false;
+  const { recipe } = provider;
+  return isObject(recipe.weights) && isObject(recipe.confidence) && isObject(recipe.modelFactors) && provider.windows.every(isWindowView);
 };
+/** Enough of the shape to draw without throwing: a service from another version answers otherwise. */
+const isStatusView = (value: unknown): value is StatusView =>
+  isObject(value) && Array.isArray(value.providers) && value.providers.every(isProviderView) && (value.tokensError === null || isObject(value.tokensError));
 const parseView = (body: string): StatusView | null => {
   try {
     const parsed: unknown = JSON.parse(body);
@@ -214,7 +263,6 @@ host.onReady((context) => {
   if (next !== locale) {
     locale = next;
     document.documentElement.lang = next;
-    mountWindowTabs();
   }
   if (started) { draw(); return; }
   started = true;

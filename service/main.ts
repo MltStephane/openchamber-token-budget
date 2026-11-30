@@ -1,24 +1,23 @@
+// The local service: HTTP routes wired to the store, the quota samplers and the token reader.
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { SERVICE_SCHEDULE_PATH, SESSION_EVENTS_PATH, readSessionEventRequest } from '@openchamber/sdk';
-import { fetchUsage, nextCooldown } from './anthropic.ts';
+import { QUOTA_PROVIDER_PATH, SERVICE_SCHEDULE_PATH, SESSION_EVENTS_PATH, readQuotaProviderRequest, readSessionEventRequest } from '@openchamber/sdk';
 import { toServiceError } from './contract.ts';
 import { readActiveSessionIds, readSessionUsages } from './opencode.ts';
+import { PROVIDERS, codexCredentialFromOpenCode } from './providers/index.ts';
+import { CODEX_CREDENTIAL_PROVIDER, NOT_CONFIGURED, toCodexCredential, toQuotaUsageData } from './quota-card.ts';
+import { createSampler } from './sampler.ts';
 import { createStore } from './state.ts';
 import { buildStatusView } from './view.ts';
 
 const token = process.env.OPENCHAMBER_SERVICE_TOKEN;
 
-// Ticks are timed by the readings around them: read often while tokens flow. When nothing runs
-// the gauge only moves through claude.ai or Claude Code, so a reading every half hour is enough.
-// The service is woken every 3 minutes by `service.schedule`, whether or not a window is open.
-// Anthropic limits how often the usage endpoint answers, and OpenChamber's own Claude card reads it too.
-const ACTIVE_SAMPLE_GAP_MS = 3 * 60 * 1000 - 10_000;
-const IDLE_SAMPLE_GAP_MS = 30 * 60 * 1000;
 const ACTIVE_REFRESH_MS = 30 * 1000;
-/** Far above a session event; anything larger is not read at all. */
+/** Far above a session event or a quota request; anything larger is not read at all. */
 const BODY_MAX_BYTES = 64 * 1024;
+/** Routes whose unreadable body is the caller's mistake: HTTP 400. */
+const PARSED_ROUTES = new Set([SESSION_EVENTS_PATH, QUOTA_PROVIDER_PATH]);
 
 const store = await createStore(path.join(os.homedir(), '.openchamber-token-budget', 'state.json'));
 
@@ -29,28 +28,11 @@ process.on('beforeExit', () => { void store.flush(); });
 
 // ---- Quota ----
 
-const takeSample = () => store.update(async (state) => {
-  const now = Date.now();
-  if (now < state.cooldownUntil) return;
-  const spentSince = Object.values(state.usages).some((u) => u.at > state.lastSampleAt);
-  if (now - state.lastSampleAt < (spentSince ? ACTIVE_SAMPLE_GAP_MS : IDLE_SAMPLE_GAP_MS)) return;
-  state.lastSampleAt = now;
-  try {
-    const reading = await fetchUsage();
-    if (reading.refused) {
-      state.cooldownUntil = now + nextCooldown(state.rateLimited, reading.retryAfter);
-      state.rateLimited += 1;
-      state.errors.quota = null;
-      return;
-    }
-    state.samples.push({ at: now, windows: reading.windows });
-    state.rateLimited = 0;
-    state.errors.quota = null;
-  } catch (error) {
-    // A failed fetch (network, timeout) is the only error left that carries no code.
-    state.errors.quota = toServiceError(error, 'anthropicUnreachable');
-  }
-});
+const samplers = new Map(PROVIDERS.map((provider) => [provider.id, createSampler(provider, store)]));
+const codexSampler = samplers.get('codex')!;
+
+/** Every provider due a reading reads, each on its own. Never throws. */
+const sampleAll = () => Promise.all([...samplers.values()].map((sampler) => sampler.sample().catch(() => undefined)));
 
 // ---- Tokens ----
 
@@ -80,8 +62,8 @@ const refreshActiveSessions = (): Promise<void> => {
   return activeRefresh;
 };
 
-/** Fresh tokens first, then a reading if they moved. Never throws. */
-const followRunningSessions = () => refreshActiveSessions().then(() => takeSample()).catch(() => undefined);
+/** Fresh tokens first, then a reading where they moved. Never throws. */
+const followRunningSessions = () => refreshActiveSessions().then(sampleAll).catch(() => undefined);
 
 // ---- HTTP ----
 
@@ -105,10 +87,21 @@ const route = async (method: string, urlPath: string, body: string): Promise<unk
     setImmediate(() => {
       recordSession(request.event.session.id)
         .catch(recordTokenError)
-        .then(() => takeSample())
+        .then(sampleAll)
         .catch(() => undefined);
     });
     return { ok: true };
+  }
+  if (urlPath === QUOTA_PROVIDER_PATH && method === 'POST') {
+    const request = readQuotaProviderRequest(body);
+    if (!request) return null;
+    // OpenCode's ChatGPT login, kept in memory for the scheduled readings until it expires.
+    const credential = toCodexCredential(request.input.credentials[CODEX_CREDENTIAL_PROVIDER]);
+    codexCredentialFromOpenCode.set(credential);
+    if (!credential) return { ok: true, data: NOT_CONFIGURED };
+    // A fresh reading when the shortest gap allows it, else the latest one.
+    await codexSampler.sample('minimum').catch(() => undefined);
+    return { ok: true, data: toQuotaUsageData(store.state().providers.codex) };
   }
   return null;
 };
@@ -136,7 +129,7 @@ http.createServer((req, res) => {
   req.on('end', () => {
     if (size > BODY_MAX_BYTES) return;
     route(req.method ?? 'GET', urlPath, Buffer.concat(chunks).toString('utf8')).then((answer) => {
-      if (answer === null && urlPath === SESSION_EVENTS_PATH) { res.writeHead(400).end('{}'); return; }
+      if (answer === null && PARSED_ROUTES.has(urlPath)) { res.writeHead(400).end('{}'); return; }
       send(res, answer ? 200 : 404, answer ?? {});
     }, () => { res.writeHead(500).end('{}'); });
   });

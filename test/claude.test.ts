@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import { nextCooldown, parseUsage } from '../service/anthropic.ts';
+import { nextCooldown } from '../service/providers/backoff.ts';
+import { parseUsage } from '../service/providers/claude.ts';
 
 const MIN = 60_000;
+const H = 3600_000;
 
 describe('parseUsage', () => {
   test('reads the `limits` array, ISO resets', () => {
@@ -11,16 +13,16 @@ describe('parseUsage', () => {
       { kind: 'weekly_opus', percent: 80, resets_at: '2026-12-01T00:00:00Z' },
     ] };
     expect(parseUsage(payload)).toEqual({
-      '5h': { percent: 34, resetAt: Date.parse('2026-11-28T12:00:00Z') },
-      '7d': { percent: 12, resetAt: Date.parse('2026-12-01T00:00:00Z') },
+      '5h': { percent: 34, resetAt: Date.parse('2026-11-28T12:00:00Z'), windowMs: 5 * H },
+      '7d': { percent: 12, resetAt: Date.parse('2026-12-01T00:00:00Z'), windowMs: 7 * 24 * H },
     });
   });
 
   test('falls back to the legacy `five_hour` / `seven_day` shape, epoch-second resets', () => {
     const payload = { five_hour: { utilization: 5, resets_at: 1_795_000_000 }, seven_day: { utilization: 40, resets_at: null } };
     expect(parseUsage(payload)).toEqual({
-      '5h': { percent: 5, resetAt: 1_795_000_000_000 },
-      '7d': { percent: 40, resetAt: null },
+      '5h': { percent: 5, resetAt: 1_795_000_000_000, windowMs: 5 * H },
+      '7d': { percent: 40, resetAt: null, windowMs: 7 * 24 * H },
     });
   });
 

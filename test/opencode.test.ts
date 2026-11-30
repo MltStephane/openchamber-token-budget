@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { asList, toActiveSessionIds, toUsage } from '../service/opencode.ts';
 
 const tokens = { input: 3, output: 120, reasoning: 8, cache: { read: 40_000, write: 900 } };
-const counts = { input: 3, output: 120, reasoning: 8, cacheRead: 40_000, cacheWrite: 900 };
+const counts = { provider: 'claude' as const, input: 3, output: 120, reasoning: 8, cacheRead: 40_000, cacheWrite: 900 };
 
 describe('toUsage', () => {
   test('reads OpenCode `{ info, parts }` messages, model kept', () => {
@@ -19,9 +19,17 @@ describe('toUsage', () => {
     expect(toUsage({ id: 'm3', role: 'assistant', providerID: 'claude-code', tokens, time: { completed: 1 } })![1]).not.toHaveProperty('model');
   });
 
+  test('tags each reply with the quota it counts against', () => {
+    const base = { id: 'm5', role: 'assistant', tokens, time: { completed: 1_795_000_000_000 } };
+    for (const providerID of ['claude-agent', 'anthropic', 'claude-code']) expect(toUsage({ ...base, providerID })![1].provider).toBe('claude');
+    expect(toUsage({ ...base, providerID: 'openai' })![1].provider).toBe('codex');
+    expect(toUsage({ ...base, model: { providerID: 'openai', id: 'gpt-6' } })![1]).toEqual({ at: 1_795_000_000_000, model: 'gpt-6', ...counts, provider: 'codex' });
+  });
+
   test('skips other providers, user turns and unfinished replies', () => {
     const base = { id: 'm4', role: 'assistant', providerID: 'anthropic', tokens, time: { completed: 1_795_000_000_000 } };
-    expect(toUsage({ ...base, providerID: 'openai' })).toBeNull();
+    expect(toUsage({ ...base, providerID: 'google' })).toBeNull();
+    expect(toUsage({ ...base, providerID: undefined })).toBeNull();
     expect(toUsage({ ...base, role: 'user' })).toBeNull();
     expect(toUsage({ ...base, time: {} })).toBeNull();
     expect(toUsage({ ...base, tokens: undefined })).toBeNull();

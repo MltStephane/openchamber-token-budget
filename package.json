@@ -1,9 +1,9 @@
 {
   "name": "openchamber-token-budget",
-  "version": "1.9.2",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "Estimates how many tokens fit in a Claude 5-hour and 7-day window, from the quota percent and the tokens OpenCode records.",
+  "description": "Estimates how many tokens your Claude or Codex subscription windows hold, from the quota percent and the tokens OpenCode records.",
   "scripts": {
     "build": "bun run build:status && bun run build:service",
     "build:status": "openchamber-guest-bundle status/main.ts status/main.js",
@@ -18,20 +18,26 @@
       "openchamber": ">=2.8.2"
     },
     "id": "token-budget",
-    "name": "Claude token budget",
+    "name": "Token budget",
     "icon": "scales-3",
     "contributes": {
       "service": {
         "entry": "service/main.js",
         "runtime": "host",
         "provides": [
-          "opencode"
+          "opencode",
+          "quota"
         ],
         "schedule": [
           {
             "id": "sample",
             "cron": "*/3 * * * *"
           }
+        ]
+      },
+      "quota": {
+        "providers": [
+          "openai"
         ]
       },
       "sessionEvents": {
@@ -42,7 +48,7 @@
       },
       "statusSection": {
         "entry": "status/index.html",
-        "title": "Claude token budget",
+        "title": "Token budget",
         "height": 320
       }
     }

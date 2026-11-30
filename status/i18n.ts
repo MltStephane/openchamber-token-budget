@@ -1,11 +1,15 @@
+import { DAY_MS, HOUR_MS } from '../service/model.ts';
+
 /** A message whose form depends on the `count` parameter. */
 type Plural = { one: string; other: string };
 
 /** Reference dictionary: every other language must have the same keys and forms. */
 const en = {
   'common.retry': 'Retry',
-  'tab.5h': '5h',
-  'tab.7d': '7d',
+  'provider.claude': 'Claude',
+  'provider.codex': 'Codex',
+  'tab.hours': '{hours}h',
+  'tab.days': '{days}d',
   'tab.history': 'History',
   'history.used': 'Used',
   'history.quota': 'Final quota',
@@ -22,8 +26,8 @@ const en = {
   'history.empty.title': 'No window yet',
   'history.empty.body': 'Each window shows here once the quota has been read in it.',
   'history.note': 'A full bar is the window’s estimated total, timed on its own points. A window where the quota rose less than 2 points shows only what was used.',
-  'window.5h': '5-hour window',
-  'window.7d': '7-day window',
+  'window.hours': { one: '{count}-hour window', other: '{count}-hour window' },
+  'window.days': { one: '{count}-day window', other: '{count}-day window' },
 
   'unit.thousand': 'k',
   'unit.million': 'M',
@@ -52,7 +56,7 @@ const en = {
   'pace.runsOut': 'At this pace, the quota runs out around {time}, {duration} before the reset.',
   'pace.rate': 'Using about {rate} an hour right now.',
   'pace.idle': 'Nothing used in the last {duration}.',
-  'note.rateLimited': 'Anthropic is limiting quota reads: next reading around {time}.',
+  'note.rateLimited': '{provider} is limiting quota reads: next reading around {time}.',
   'note.partial': 'Tracking started mid-window: earlier tokens are missing.',
 
   'tip.used': 'Used: {value}',
@@ -87,13 +91,17 @@ const en = {
   'details.models.detail': 'Compared with the most used model.',
   'details.reading': 'Last reading',
   'details.reading.detail': 'Every 3 min while an agent works, every 30 min otherwise.',
-  'details.scope': 'Only tokens that go through OpenChamber are counted, but the quota also covers claude.ai and Claude Code. Using them at the same time makes the budget look smaller.',
+  'details.scope.claude': 'Only tokens that go through OpenChamber are counted, but the quota also covers claude.ai and Claude Code. Using them at the same time makes the budget look smaller.',
+  'details.scope.codex': 'Only tokens that go through OpenChamber are counted, but the quota also covers ChatGPT and the Codex app and CLI. Using them at the same time makes the budget look smaller.',
 
   'error.claudeLogin': 'Claude Code sign-in not found. Sign in with /login in Claude Code.',
   'error.claudeExpired': 'Your Claude session has expired. Open Claude Code to renew it.',
-  'error.anthropicHttp': 'Anthropic didn’t return the quota (error {status}). Retrying in a few minutes.',
-  'error.anthropicFormat': 'Anthropic’s answer couldn’t be read: the quota format may have changed.',
-  'error.anthropicUnreachable': 'Couldn’t reach Anthropic to read the quota.',
+  'error.codexLogin': 'Codex sign-in not found. Sign in to ChatGPT in OpenCode, or run codex login.',
+  'error.codexExpired': 'Your Codex session has expired. Sign in again in OpenCode, or run codex login.',
+  'error.codexUnsupported': 'ChatGPT doesn’t share the Codex quota for this sign-in method.',
+  'error.quotaHttp': '{provider} didn’t return the quota (error {status}). Retrying in a few minutes.',
+  'error.quotaFormat': 'The {provider} quota couldn’t be read: its format may have changed.',
+  'error.quotaUnreachable': 'Couldn’t reach {provider} to read the quota.',
   'error.opencodeDenied': 'The extension can’t read OpenCode. Approve it again in the extension settings.',
   'error.opencodeHttp': 'OpenCode returned an error ({status}): token counts may be behind.',
   'error.unknown': 'Something went wrong while reading usage.',
@@ -101,8 +109,10 @@ const en = {
 
 const fr: typeof en = {
   'common.retry': 'Réessayer',
-  'tab.5h': '5 h',
-  'tab.7d': '7 j',
+  'provider.claude': 'Claude',
+  'provider.codex': 'Codex',
+  'tab.hours': '{hours}\u00a0h',
+  'tab.days': '{days}\u00a0j',
   'tab.history': 'Historique',
   'history.used': 'Utilisés',
   'history.quota': 'Quota final',
@@ -119,8 +129,8 @@ const fr: typeof en = {
   'history.empty.title': 'Pas encore de fenêtre',
   'history.empty.body': 'Chaque fenêtre apparaît ici dès que le quota y a été mesuré.',
   'history.note': 'Une barre entière vaut le total estimé de la fenêtre, calculé sur ses propres points. Une fenêtre où le quota a monté de moins de 2 points ne montre que l’utilisé.',
-  'window.5h': 'Fenêtre de 5 h',
-  'window.7d': 'Fenêtre de 7 jours',
+  'window.hours': { one: 'Fenêtre de {count}\u00a0heure', other: 'Fenêtre de {count}\u00a0heures' },
+  'window.days': { one: 'Fenêtre de {count}\u00a0jour', other: 'Fenêtre de {count}\u00a0jours' },
 
   'unit.thousand': 'k',
   'unit.million': 'M',
@@ -149,7 +159,7 @@ const fr: typeof en = {
   'pace.runsOut': 'À ce rythme, quota épuisé vers {time}, {duration} avant le reset.',
   'pace.rate': 'En ce moment : environ {rate} par heure.',
   'pace.idle': 'Rien consommé depuis {duration}.',
-  'note.rateLimited': 'Anthropic limite les lectures du quota : prochaine mesure vers {time}.',
+  'note.rateLimited': '{provider} limite les lectures du quota : prochaine mesure vers {time}.',
   'note.partial': 'Suivi démarré en cours de fenêtre : les tokens d’avant manquent.',
 
   'tip.used': 'Utilisés : {value}',
@@ -184,13 +194,17 @@ const fr: typeof en = {
   'details.models.detail': 'Par rapport au modèle le plus utilisé.',
   'details.reading': 'Dernière mesure',
   'details.reading.detail': 'Toutes les 3 min quand un agent travaille, toutes les 30 min sinon.',
-  'details.scope': 'Seuls les tokens passés par OpenChamber sont comptés, mais le quota inclut aussi claude.ai et Claude Code. Les utiliser en parallèle fait paraître le budget plus petit.',
+  'details.scope.claude': 'Seuls les tokens passés par OpenChamber sont comptés, mais le quota inclut aussi claude.ai et Claude Code. Les utiliser en parallèle fait paraître le budget plus petit.',
+  'details.scope.codex': 'Seuls les tokens passés par OpenChamber sont comptés, mais le quota inclut aussi ChatGPT, l’app et la CLI Codex. Les utiliser en parallèle fait paraître le budget plus petit.',
 
   'error.claudeLogin': 'Connexion Claude Code introuvable. Connecte-toi avec /login dans Claude Code.',
   'error.claudeExpired': 'Ta session Claude a expiré. Ouvre Claude Code pour la renouveler.',
-  'error.anthropicHttp': 'Anthropic n’a pas renvoyé le quota (erreur {status}). Nouvel essai dans quelques minutes.',
-  'error.anthropicFormat': 'Réponse d’Anthropic illisible : le format du quota a peut-être changé.',
-  'error.anthropicUnreachable': 'Impossible de joindre Anthropic pour lire le quota.',
+  'error.codexLogin': 'Connexion Codex introuvable. Connecte-toi à ChatGPT dans OpenCode, ou lance codex login.',
+  'error.codexExpired': 'Ta session Codex a expiré. Reconnecte-toi dans OpenCode, ou lance codex login.',
+  'error.codexUnsupported': 'ChatGPT ne partage pas le quota Codex pour ce mode de connexion.',
+  'error.quotaHttp': '{provider} n’a pas renvoyé le quota (erreur {status}). Nouvel essai dans quelques minutes.',
+  'error.quotaFormat': 'Quota {provider} illisible : son format a peut-être changé.',
+  'error.quotaUnreachable': 'Impossible de joindre {provider} pour lire le quota.',
   'error.opencodeDenied': 'L’extension ne peut pas lire OpenCode. Réapprouve-la dans les réglages des extensions.',
   'error.opencodeHttp': 'OpenCode a renvoyé une erreur ({status}) : le décompte des tokens peut être en retard.',
   'error.unknown': 'Un problème est survenu pendant la lecture de l’usage.',
@@ -242,6 +256,22 @@ export const t = (key: MessageKey, params: MessageParams = {}): string => {
 };
 
 // ---- Numbers, times and durations in the current language ----
+
+/** A window's length in whole days, or in hours when it is not a whole number of days. */
+const windowLength = (windowMs: number): { days: number } | { hours: number } =>
+  (windowMs >= DAY_MS && windowMs % DAY_MS === 0 ? { days: windowMs / DAY_MS } : { hours: Math.max(1, Math.round(windowMs / HOUR_MS)) });
+
+/** A window's tab: "5h", "7d". */
+export const formatWindowTab = (windowMs: number) => {
+  const length = windowLength(windowMs);
+  return 'days' in length ? t('tab.days', length) : t('tab.hours', length);
+};
+
+/** A window's name in a sentence: "5-hour window". */
+export const formatWindowName = (windowMs: number) => {
+  const length = windowLength(windowMs);
+  return 'days' in length ? t('window.days', { count: length.days }) : t('window.hours', { count: length.hours });
+};
 
 const number = (value: number, digits: number) => value.toLocaleString(current, { maximumFractionDigits: digits });
 
