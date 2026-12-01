@@ -64,8 +64,8 @@ const en = {
 
   'empty.title': 'No reading yet',
   'empty.body': 'The quota is read every 3 minutes while an agent works.',
-  'none.title': 'No subscription signed in',
-  'none.body': 'Sign in with /login in Claude Code, or to ChatGPT in OpenCode, and the quota shows here.',
+  'none.title': 'No subscription followed yet',
+  'none.body': 'A Claude or Codex subscription shows here once it is signed in and an agent has replied with it in OpenCode.',
   'load.title': 'Couldn’t load the data',
   'load.stale': 'Showing the last data received',
   'load.status': 'The extension’s service returned an error ({status}).',
@@ -166,8 +166,8 @@ const fr: typeof en = {
 
   'empty.title': 'Pas encore de mesure',
   'empty.body': 'Le quota est relu toutes les 3 minutes quand un agent travaille.',
-  'none.title': 'Aucun abonnement connecté',
-  'none.body': 'Connecte-toi avec /login dans Claude Code, ou à ChatGPT dans OpenCode, et le quota s’affiche ici.',
+  'none.title': 'Aucun abonnement suivi pour l’instant',
+  'none.body': 'Un abonnement Claude ou Codex s’affiche ici une fois connecté, dès qu’un agent a répondu avec dans OpenCode.',
   'load.title': 'Impossible de charger les données',
   'load.stale': 'Affichage des dernières données reçues',
   'load.status': 'Le service de l’extension a renvoyé une erreur ({status}).',

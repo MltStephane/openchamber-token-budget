@@ -39,7 +39,7 @@ Claude and Codex show how much of your 5-hour, weekly or monthly quota you have 
 | 🎯 **Timed on the gauge** | The quota only comes as a whole percent. The budget is measured between the moments the gauge reaches a new point, not from rounded readings. Once 3 windows are measured, every estimate carries its margin. |
 | 🧠 **Learned token costs** | How much a cache read, a cache write or an input token weighs against an output token, learned from your windows and starting from the API price ratios. A cost per model once a second model has 3 windows. |
 | 🗓️ **Every window** | One tab per window of the quota: 5 hours and 7 days for Claude, and whatever windows your ChatGPT plan has for Codex (5 hours, 7 days or 30 days). |
-| 🔀 **Claude and Codex** | Each subscription measured on its own, with its own token costs. A selector at the top switches between them once both have data; a subscription without a login found is not shown. |
+| 🔀 **Claude and Codex** | Each subscription measured on its own, with its own token costs. A selector at the top switches between them once both have data; a subscription is shown once its login is found and OpenCode has recorded a reply billed to it. |
 | 🕰️ **History** | The last 12 windows of each kind: one bar per window, tokens used then tokens left (together the window's own estimated total), and the final quota as a line across them. Spot a window that ran out, or a budget that moved. |
 | 🌗 **Theme & language** | Follows OpenChamber's theme and `locale`: English and French, English for any other language. |
 | 🪪 **Usage card** | A *Token budget* card in **Settings → Usage** with the Codex quota, read with the login OpenCode already holds. |
@@ -98,7 +98,7 @@ The first estimate appears once the quota has gone up 3 points within one window
 
 ## Using it
 
-- **Switch provider**: the *Claude* / *Codex* selector at the top, shown once both have data. A subscription whose login is not found (Claude Code, or ChatGPT in OpenCode or the Codex CLI) is left out. The section remembers your choice.
+- **Switch provider**: the *Claude* / *Codex* selector at the top, shown once both have data. A subscription is left out while its login is not found (Claude Code, or ChatGPT in OpenCode or the Codex CLI) or no reply billed to it was recorded in OpenCode in the last 60 days. The section remembers your choice.
 - **Switch window**: one tab per window of the provider (*5h* and *7d* for Claude).
 - **Look back**: the *History* tab, with its own picker over the provider's windows on the right. Each bar is one window, the last one still running. Hover, tap or use the arrow keys for its dates and values. A bar with no grey part did not see the quota rise 2 points, too few to time its own total.
 - **Read a point in time**: hover the chart, tap it on a phone, or focus it with <kbd>Tab</kbd> and walk the readings with <kbd>←</kbd> <kbd>→</kbd> (<kbd>Home</kbd> / <kbd>End</kbd> for the ends, <kbd>Esc</kbd> to close). The shaded part is the time left before the reset; the dotted line is where the quota is heading.

@@ -43,16 +43,20 @@ const buildProviderView = (profile: ProviderProfile, slot: ProviderState, allUsa
   };
 };
 
-/** Listed only while its login is found; then always if it has windows of its own, else once it has a reading. */
-const isListed = (profile: ProviderProfile, slot: ProviderState) =>
-  slot.error?.code !== profile.missingLoginCode && (profile.knownWindowsMs.length > 0 || slot.samples.length > 0);
+/**
+ * Listed only while its login is found and OpenCode recorded a reply billed to it (kept 60 days): a login
+ * nobody uses in OpenCode stays silent. Then always if it has windows of its own, else once it has a reading.
+ */
+const isListed = (profile: ProviderProfile, slot: ProviderState, usages: Usage[]) =>
+  slot.error?.code !== profile.missingLoginCode
+  && usages.some((u) => u.provider === profile.id)
+  && (profile.knownWindowsMs.length > 0 || slot.samples.length > 0);
 
-/** A provider without a login is left out, past readings included: a subscription the user is not signed in to stays silent. */
 export const buildStatusView = (state: State, now: number, providers: readonly ProviderProfile[] = PROVIDERS): StatusView => {
   const usages = Object.values(state.usages);
   return {
     providers: providers
-      .filter((profile) => isListed(profile, state.providers[profile.id]))
+      .filter((profile) => isListed(profile, state.providers[profile.id], usages))
       .map((profile) => buildProviderView(profile, state.providers[profile.id], usages, state.trackedSince, now)),
     tokensError: state.errors.tokens,
   };
