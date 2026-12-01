@@ -45,8 +45,11 @@ test('builds both Claude windows from the kept state', () => {
   expect(claude.lastReadingAt).toBe(START + 2 * H);
 });
 
-test('Claude is listed with its two windows before any reading, Codex is not', () => {
-  const view = buildStatusView(sanitizeState({}, START), START);
+test('Claude is listed with its two windows before any reading once OpenCode recorded a Claude reply, Codex is not', () => {
+  const state = sanitizeState({}, START);
+  expect(buildStatusView(state, START).providers).toEqual([]);
+  state.usages.c1 = { at: START - 1, provider: 'claude', input: 1, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
+  const view = buildStatusView(state, START);
   expect(view.providers.map((p) => p.id)).toEqual(['claude']);
   expect(view.providers[0]!.windows.map((w) => w.key)).toEqual(['5h', '7d']);
   expect(view.providers[0]!.windows.every((w) => w.timeline === null && w.history.length === 0)).toBe(true);
@@ -84,6 +87,16 @@ test('a provider whose login is missing is not listed, past readings included; a
 
   state.providers.claude.error = { code: 'claudeExpired' };
   state.providers.codex.error = { code: 'quotaHttp', status: 503 };
+  state.usages.codex1 = { at: START - 1, provider: 'codex', input: 1, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
+  expect(buildStatusView(state, START).providers.map((p) => p.id)).toEqual(['claude', 'codex']);
+});
+
+test('a signed-in provider with readings but no reply recorded in OpenCode is not listed', () => {
+  const state = simulated();
+  state.providers.codex.samples.push({ at: START, windows: { '30d': { percent: 0, resetAt: START + 20 * D, windowMs: 30 * D } } });
+  expect(buildStatusView(state, START).providers.map((p) => p.id)).toEqual(['claude']);
+
+  state.usages.codex1 = { at: START - 1, provider: 'codex', input: 1, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
   expect(buildStatusView(state, START).providers.map((p) => p.id)).toEqual(['claude', 'codex']);
 });
 

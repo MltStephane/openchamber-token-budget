@@ -1238,11 +1238,11 @@ var buildProviderView = (profile, slot, allUsages, trackedSince, now) => {
     error: slot.error
   };
 };
-var isListed = (profile, slot) => slot.error?.code !== profile.missingLoginCode && (profile.knownWindowsMs.length > 0 || slot.samples.length > 0);
+var isListed = (profile, slot, usages) => slot.error?.code !== profile.missingLoginCode && usages.some((u) => u.provider === profile.id) && (profile.knownWindowsMs.length > 0 || slot.samples.length > 0);
 var buildStatusView = (state, now, providers = PROVIDERS) => {
   const usages = Object.values(state.usages);
   return {
-    providers: providers.filter((profile) => isListed(profile, state.providers[profile.id])).map((profile) => buildProviderView(profile, state.providers[profile.id], usages, state.trackedSince, now)),
+    providers: providers.filter((profile) => isListed(profile, state.providers[profile.id], usages)).map((profile) => buildProviderView(profile, state.providers[profile.id], usages, state.trackedSince, now)),
     tokensError: state.errors.tokens
   };
 };
