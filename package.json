@@ -1,6 +1,6 @@
 {
   "name": "openchamber-token-budget",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "private": true,
   "type": "module",
   "description": "Estimates how many tokens your Claude or Codex subscription windows hold, from the quota percent and the tokens OpenCode records.",
